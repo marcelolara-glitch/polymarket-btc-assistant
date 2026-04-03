@@ -1,0 +1,402 @@
+"""
+Polymarket BTC 15m Assistant - Servidor Web (FastAPI)
+=====================================================
+Roda a lógica de análise em background e transmite os dados
+em tempo real para o dashboard HTML via Server-Sent Events (SSE).
+"""
+
+import asyncio
+import json
+import time
+import sys
+import os
+from datetime import datetime, timezone
+from typing import Optional
+
+# Garante que o diretório raiz do projeto está no path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from src.config import CONFIG
+from src.data.binance import fetch_klines, fetch_last_price
+from src.data.binance_ws import start_binance_trade_stream
+from src.data.chainlink import fetch_chainlink_btc_usd
+from src.data.polymarket_live_ws import start_polymarket_chainlink_stream
+from src.data.polymarket import (
+    fetch_live_events_by_series_id,
+    flatten_event_markets,
+    pick_latest_live_market,
+    fetch_market_by_slug,
+    fetch_clob_price,
+    fetch_order_book,
+    summarize_order_book,
+)
+from src.indicators.vwap import compute_session_vwap, compute_vwap_series
+from src.indicators.rsi import compute_rsi, slope_last
+from src.indicators.macd import compute_macd
+from src.indicators.heiken_ashi import compute_heiken_ashi, count_consecutive
+from src.engines.regime import detect_regime
+from src.engines.probability import score_direction, apply_time_awareness
+from src.engines.edge import compute_edge, decide
+from src.utils.helpers import get_candle_window_timing, get_btc_session
+
+app = FastAPI(title="Polymarket BTC 15m Assistant")
+
+# ─── Estado global compartilhado ────────────────────────────────────────────
+_state: dict = {}
+_binance_stream = None
+_polymarket_ws_stream = None
+_running = False
+
+
+def fetch_polymarket_snapshot() -> dict:
+    """Busca o snapshot completo do mercado Polymarket ativo."""
+    poly_cfg = CONFIG["polymarket"]
+    try:
+        if poly_cfg["market_slug"]:
+            market = fetch_market_by_slug(poly_cfg["market_slug"])
+        else:
+            events = fetch_live_events_by_series_id(poly_cfg["series_id"], limit=25)
+            markets = flatten_event_markets(events)
+            market = pick_latest_live_market(markets)
+    except Exception as e:
+        return {"ok": False, "reason": f"api_error: {e}"}
+
+    if not market:
+        return {"ok": False, "reason": "market_not_found"}
+
+    outcomes = market.get("outcomes", [])
+    if isinstance(outcomes, str):
+        try:
+            outcomes = json.loads(outcomes)
+        except Exception:
+            outcomes = []
+
+    outcome_prices = market.get("outcomePrices", [])
+    if isinstance(outcome_prices, str):
+        try:
+            outcome_prices = json.loads(outcome_prices)
+        except Exception:
+            outcome_prices = []
+
+    clob_token_ids = market.get("clobTokenIds", [])
+    if isinstance(clob_token_ids, str):
+        try:
+            clob_token_ids = json.loads(clob_token_ids)
+        except Exception:
+            clob_token_ids = []
+
+    up_label = poly_cfg["up_outcome_label"].lower()
+    down_label = poly_cfg["down_outcome_label"].lower()
+
+    up_token_id = None
+    down_token_id = None
+    gamma_yes = None
+    gamma_no = None
+
+    for i, outcome in enumerate(outcomes):
+        label = str(outcome).lower()
+        token_id = str(clob_token_ids[i]) if i < len(clob_token_ids) else None
+        price = float(outcome_prices[i]) if i < len(outcome_prices) else None
+        if label == up_label:
+            up_token_id = token_id
+            gamma_yes = price
+        if label == down_label:
+            down_token_id = token_id
+            gamma_no = price
+
+    if not up_token_id or not down_token_id:
+        return {"ok": False, "reason": "missing_token_ids"}
+
+    up_buy = gamma_yes
+    down_buy = gamma_no
+    up_book_summary = {}
+    down_book_summary = {}
+
+    try:
+        up_buy = fetch_clob_price(up_token_id, "buy") or gamma_yes
+        down_buy = fetch_clob_price(down_token_id, "buy") or gamma_no
+        up_book = fetch_order_book(up_token_id)
+        down_book = fetch_order_book(down_token_id)
+        up_book_summary = summarize_order_book(up_book)
+        down_book_summary = summarize_order_book(down_book)
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "market": market,
+        "tokens": {"up_token_id": up_token_id, "down_token_id": down_token_id},
+        "prices": {"up": up_buy, "down": down_buy},
+        "orderbook": {"up": up_book_summary, "down": down_book_summary},
+    }
+
+
+def count_vwap_crosses(closes: list, vwap_series: list, lookback: int) -> Optional[int]:
+    if len(closes) < lookback or len(vwap_series) < lookback:
+        return None
+    crosses = 0
+    for i in range(len(closes) - lookback + 1, len(closes)):
+        prev = closes[i - 1] - vwap_series[i - 1]
+        cur = closes[i] - vwap_series[i]
+        if prev == 0:
+            continue
+        if (prev > 0 and cur < 0) or (prev < 0 and cur > 0):
+            crosses += 1
+    return crosses
+
+
+def run_analysis_cycle() -> dict:
+    """Executa um ciclo completo de análise e retorna o estado como dicionário JSON-serializável."""
+    global _binance_stream, _polymarket_ws_stream
+
+    timing = get_candle_window_timing(CONFIG["candle_window_minutes"])
+
+    ws_tick = _binance_stream.get_last() if _binance_stream else None
+    ws_price = ws_tick["price"] if ws_tick else None
+
+    poly_ws_tick = _polymarket_ws_stream.get_last() if _polymarket_ws_stream else None
+    poly_ws_price = poly_ws_tick["price"] if poly_ws_tick else None
+
+    try:
+        klines_1m = fetch_klines(interval="1m", limit=240)
+        klines_5m = fetch_klines(interval="5m", limit=200)
+        last_price = fetch_last_price()
+    except Exception as e:
+        return {"error": f"Erro ao buscar klines: {e}", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+    if poly_ws_price:
+        chainlink = {"price": poly_ws_price, "source": "polymarket_ws"}
+    else:
+        chainlink = fetch_chainlink_btc_usd()
+
+    poly = fetch_polymarket_snapshot()
+
+    settlement_left_min = None
+    if poly.get("ok") and poly.get("market", {}).get("endDate"):
+        try:
+            end_dt = datetime.fromisoformat(poly["market"]["endDate"].replace("Z", "+00:00"))
+            settlement_left_min = (end_dt.timestamp() - time.time()) / 60
+        except Exception:
+            pass
+
+    time_left_min = settlement_left_min if settlement_left_min is not None else timing["remaining_minutes"]
+
+    candles = klines_1m
+    closes = [c["close"] for c in candles]
+
+    vwap_series = compute_vwap_series(candles)
+    vwap_now_series = vwap_series[-1] if vwap_series else None
+
+    lookback = CONFIG["vwap_slope_lookback_minutes"]
+    vwap_slope = None
+    if len(vwap_series) >= lookback and vwap_now_series:
+        vwap_slope = (vwap_now_series - vwap_series[-lookback]) / lookback
+
+    vwap_dist = ((last_price - vwap_now_series) / vwap_now_series) if (vwap_now_series and last_price) else None
+
+    rsi_now = compute_rsi(closes, CONFIG["rsi_period"])
+    rsi_series = []
+    for i in range(len(closes)):
+        sub = closes[:i + 1]
+        r = compute_rsi(sub, CONFIG["rsi_period"])
+        if r is not None:
+            rsi_series.append(r)
+    rsi_slope = slope_last(rsi_series, 3)
+
+    macd = compute_macd(closes, CONFIG["macd_fast"], CONFIG["macd_slow"], CONFIG["macd_signal"])
+
+    ha = compute_heiken_ashi(candles)
+    consec = count_consecutive(ha)
+
+    vwap_cross_count = count_vwap_crosses(closes, vwap_series, 20)
+    volume_recent = sum(c["volume"] for c in candles[-20:])
+    volume_avg = sum(c["volume"] for c in candles[-120:]) / 6 if len(candles) >= 120 else None
+
+    failed_vwap_reclaim = False
+    if vwap_now_series and len(vwap_series) >= 3:
+        failed_vwap_reclaim = (closes[-1] < vwap_now_series and closes[-2] > vwap_series[-2])
+
+    regime_info = detect_regime(
+        price=last_price,
+        vwap=vwap_now_series,
+        vwap_slope=vwap_slope,
+        vwap_cross_count=vwap_cross_count,
+        volume_recent=volume_recent,
+        volume_avg=volume_avg,
+    )
+
+    scored = score_direction({
+        "price": last_price,
+        "vwap": vwap_now_series,
+        "vwap_slope": vwap_slope,
+        "rsi": rsi_now,
+        "rsi_slope": rsi_slope,
+        "macd": macd,
+        "heiken_color": consec.get("color"),
+        "heiken_count": consec.get("count", 0),
+        "failed_vwap_reclaim": failed_vwap_reclaim,
+    })
+
+    time_aware = apply_time_awareness(scored["raw_up"], time_left_min, CONFIG["candle_window_minutes"])
+
+    market_up = poly["prices"]["up"] if poly.get("ok") else None
+    market_down = poly["prices"]["down"] if poly.get("ok") else None
+    edge = compute_edge(time_aware["adjusted_up"], time_aware["adjusted_down"], market_up, market_down)
+
+    rec = decide(
+        remaining_minutes=time_left_min,
+        edge_up=edge["edge_up"],
+        edge_down=edge["edge_down"],
+        model_up=time_aware["adjusted_up"],
+        model_down=time_aware["adjusted_down"],
+    )
+
+    spot_price = ws_price or last_price
+    current_price = chainlink["price"] if chainlink else None
+
+    # Determina o sinal principal
+    p_long = time_aware.get("adjusted_up")
+    p_short = time_aware.get("adjusted_down")
+    if p_long and p_short and p_long > p_short:
+        signal = "LONG"
+    elif p_short and p_long and p_short > p_long:
+        signal = "SHORT"
+    else:
+        signal = "NEUTRAL"
+
+    # Formata tempo restante
+    total_s = max(0, int((time_left_min or 0) * 60))
+    m, s = divmod(total_s, 60)
+    time_left_str = f"{m:02d}:{s:02d}"
+
+    # Determina narrativa do MACD
+    if macd is None:
+        macd_label = "-"
+    elif macd.get("hist", 0) < 0:
+        macd_label = "Bearish (expandindo)" if macd.get("hist_delta") and macd["hist_delta"] < 0 else "Bearish"
+    else:
+        macd_label = "Bullish (expandindo)" if macd.get("hist_delta") and macd["hist_delta"] > 0 else "Bullish"
+
+    ha_color = consec.get("color", "gray")
+    ha_count = consec.get("count", 0)
+    ha_label = f"{'LONG' if ha_color == 'green' else 'SHORT' if ha_color == 'red' else 'NEUTRO'} ({ha_count} candles)"
+
+    rsi_arrow = "↑" if rsi_slope and rsi_slope > 0 else "↓" if rsi_slope and rsi_slope < 0 else "→"
+    rsi_label = f"{round(rsi_now, 1) if rsi_now else '-'} {rsi_arrow}"
+
+    vwap_slope_label = "UP ↑" if vwap_slope and vwap_slope > 0 else "DOWN ↓" if vwap_slope and vwap_slope < 0 else "FLAT →"
+    vwap_dist_pct = f"{round(vwap_dist * 100, 2):+.2f}%" if vwap_dist is not None else "-"
+
+    regime = regime_info.get("regime", "-")
+
+    action = rec.get("action", "NO_TRADE")
+    side = rec.get("side", "")
+    phase = rec.get("phase", "-")
+    strength = rec.get("strength", "")
+    reason = rec.get("reason", "")
+
+    if action == "ENTER":
+        action_label = f"ENTRAR ({phase}) - {strength}"
+        signal_label = f"COMPRAR {side}"
+    else:
+        action_label = f"SEM TRADE ({phase}) - {reason}"
+        signal_label = "AGUARDAR"
+
+    market_name = ""
+    if poly.get("ok") and poly.get("market"):
+        market_name = poly["market"].get("question", "") or poly["market"].get("slug", "")
+
+    return {
+        "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+        "session": get_btc_session(),
+        "market_name": market_name,
+        "spot_price": round(spot_price, 2) if spot_price else None,
+        "chainlink_price": round(current_price, 2) if current_price else None,
+        "time_left": time_left_str,
+        "time_left_min": round(time_left_min, 2) if time_left_min else None,
+        "poly_up": round(market_up * 100, 1) if market_up else None,
+        "poly_down": round(market_down * 100, 1) if market_down else None,
+        "heiken_ashi": ha_label,
+        "heiken_color": ha_color,
+        "rsi": rsi_label,
+        "rsi_value": round(rsi_now, 1) if rsi_now else None,
+        "rsi_direction": "up" if rsi_slope and rsi_slope > 0 else "down" if rsi_slope and rsi_slope < 0 else "neutral",
+        "macd": macd_label,
+        "macd_direction": "up" if macd and macd.get("hist", 0) > 0 else "down",
+        "vwap": round(vwap_now_series, 0) if vwap_now_series else None,
+        "vwap_dist": vwap_dist_pct,
+        "vwap_slope": vwap_slope_label,
+        "vwap_direction": "up" if vwap_slope and vwap_slope > 0 else "down" if vwap_slope and vwap_slope < 0 else "neutral",
+        "regime": regime,
+        "regime_direction": "up" if "UP" in regime else "down" if "DOWN" in regime else "neutral",
+        "signal": signal,
+        "p_long": round(p_long * 100, 1) if p_long else None,
+        "p_short": round(p_short * 100, 1) if p_short else None,
+        "action": action,
+        "action_label": action_label,
+        "signal_label": signal_label,
+        "side": side,
+        "edge_up": round(edge["edge_up"] * 100, 2) if edge.get("edge_up") else None,
+        "edge_down": round(edge["edge_down"] * 100, 2) if edge.get("edge_down") else None,
+    }
+
+
+async def analysis_loop():
+    """Loop assíncrono que atualiza o estado global a cada ciclo."""
+    global _state, _running
+    _running = True
+    while _running:
+        try:
+            _state = await asyncio.get_event_loop().run_in_executor(None, run_analysis_cycle)
+        except Exception as e:
+            _state = {"error": str(e), "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC")}
+        await asyncio.sleep(CONFIG.get("poll_interval_s", 15))
+
+
+@app.on_event("startup")
+async def startup_event():
+    global _binance_stream, _polymarket_ws_stream
+    _binance_stream = start_binance_trade_stream()
+    _polymarket_ws_stream = start_polymarket_chainlink_stream()
+    await asyncio.sleep(2)
+    asyncio.create_task(analysis_loop())
+
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard():
+    """Serve o dashboard HTML principal."""
+    html_path = os.path.join(os.path.dirname(__file__), "templates", "dashboard.html")
+    with open(html_path, "r", encoding="utf-8") as f:
+        return HTMLResponse(content=f.read())
+
+
+@app.get("/api/state")
+async def get_state():
+    """Retorna o estado atual como JSON (polling simples)."""
+    return _state
+
+
+@app.get("/api/stream")
+async def stream_state():
+    """Transmite o estado em tempo real via Server-Sent Events (SSE)."""
+    async def event_generator():
+        last_sent = None
+        while True:
+            current = json.dumps(_state)
+            if current != last_sent:
+                yield f"data: {current}\n\n"
+                last_sent = current
+            await asyncio.sleep(1)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        }
+    )

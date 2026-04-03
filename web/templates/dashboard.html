@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Polymarket BTC 15m Assistant</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --red: #f85149;
+      --yellow: #d29922;
+      --blue: #58a6ff;
+      --purple: #bc8cff;
+      --orange: #e3b341;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 16px;
+    }
+    header h1 { font-size: 1.1rem; font-weight: 700; color: var(--blue); }
+    header .meta { font-size: 0.8rem; color: var(--muted); text-align: right; line-height: 1.6; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card-title {
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .price-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 0;
+    }
+    .price-label { font-size: 0.82rem; color: var(--muted); }
+    .price-value { font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .time-badge {
+      display: inline-block;
+      background: rgba(210, 153, 34, 0.15);
+      color: var(--yellow);
+      border: 1px solid var(--yellow);
+      border-radius: 6px;
+      padding: 4px 12px;
+      font-size: 1.4rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.05em;
+    }
+    .odds-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 4px;
+    }
+    .odds-box {
+      border-radius: 8px;
+      padding: 12px;
+      text-align: center;
+    }
+    .odds-box.up { background: rgba(63, 185, 80, 0.1); border: 1px solid var(--green); }
+    .odds-box.down { background: rgba(248, 81, 73, 0.1); border: 1px solid var(--red); }
+    .odds-label { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; margin-bottom: 4px; }
+    .odds-label.up { color: var(--green); }
+    .odds-label.down { color: var(--red); }
+    .odds-value { font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .odds-value.up { color: var(--green); }
+    .odds-value.down { color: var(--red); }
+    .indicator-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(48, 54, 61, 0.5);
+    }
+    .indicator-row:last-child { border-bottom: none; }
+    .ind-name { font-size: 0.8rem; color: var(--muted); }
+    .ind-value { font-size: 0.85rem; font-weight: 600; }
+    .up, .green { color: var(--green); }
+    .down, .red { color: var(--red); }
+    .neutral, .gray { color: var(--muted); }
+    .yellow { color: var(--yellow); }
+    .blue { color: var(--blue); }
+
+    /* Sinal principal */
+    .signal-box {
+      border-radius: 10px;
+      padding: 16px;
+      text-align: center;
+      margin-bottom: 12px;
+    }
+    .signal-box.LONG { background: rgba(63, 185, 80, 0.12); border: 2px solid var(--green); }
+    .signal-box.SHORT { background: rgba(248, 81, 73, 0.12); border: 2px solid var(--red); }
+    .signal-box.NEUTRAL { background: rgba(139, 148, 158, 0.1); border: 2px solid var(--border); }
+    .signal-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin-bottom: 6px; }
+    .signal-value { font-size: 2rem; font-weight: 900; letter-spacing: 0.05em; }
+    .signal-value.LONG { color: var(--green); }
+    .signal-value.SHORT { color: var(--red); }
+    .signal-value.NEUTRAL { color: var(--muted); }
+    .prob-row { display: flex; justify-content: center; gap: 20px; margin-top: 8px; }
+    .prob-item { text-align: center; }
+    .prob-num { font-size: 1.2rem; font-weight: 700; }
+    .prob-lbl { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; }
+
+    /* Ação */
+    .action-box {
+      border-radius: 8px;
+      padding: 14px;
+      text-align: center;
+    }
+    .action-box.ENTER { background: rgba(63, 185, 80, 0.1); border: 1px solid var(--green); }
+    .action-box.NO_TRADE { background: rgba(139, 148, 158, 0.07); border: 1px solid var(--border); }
+    .action-main { font-size: 1rem; font-weight: 700; }
+    .action-main.ENTER { color: var(--green); }
+    .action-main.NO_TRADE { color: var(--muted); }
+    .action-detail { font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
+
+    /* Regime */
+    .regime-badge {
+      display: inline-block;
+      border-radius: 6px;
+      padding: 4px 12px;
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+    .regime-badge.up { background: rgba(63, 185, 80, 0.15); color: var(--green); border: 1px solid var(--green); }
+    .regime-badge.down { background: rgba(248, 81, 73, 0.15); color: var(--red); border: 1px solid var(--red); }
+    .regime-badge.neutral { background: rgba(210, 153, 34, 0.15); color: var(--yellow); border: 1px solid var(--yellow); }
+
+    /* Status */
+    .status-dot {
+      display: inline-block;
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      margin-right: 6px;
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+    .loading { color: var(--muted); font-size: 0.9rem; text-align: center; padding: 40px; }
+    .error-msg { color: var(--red); font-size: 0.85rem; text-align: center; padding: 20px; }
+
+    @media (max-width: 600px) {
+      .grid { grid-template-columns: 1fr; }
+      .signal-value { font-size: 1.5rem; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>📊 Polymarket BTC 15m Assistant</h1>
+    <div style="font-size:0.75rem;color:var(--muted);margin-top:3px;" id="market-name">Carregando mercado...</div>
+  </div>
+  <div class="meta">
+    <div><span class="status-dot"></span><span id="timestamp">--:-- UTC</span></div>
+    <div id="session" style="color:var(--yellow);">--</div>
+  </div>
+</header>
+
+<div class="grid" id="main-grid">
+  <div class="loading">⏳ Conectando aos streams de dados... aguarde alguns segundos.</div>
+</div>
+
+<script>
+  function colorClass(direction) {
+    if (direction === 'up' || direction === 'LONG') return 'up';
+    if (direction === 'down' || direction === 'SHORT') return 'down';
+    return 'neutral';
+  }
+
+  function fmt(v, prefix='', suffix='') {
+    return v !== null && v !== undefined ? `${prefix}${v}${suffix}` : '-';
+  }
+
+  function renderDashboard(d) {
+    document.getElementById('timestamp').textContent = d.timestamp || '--:-- UTC';
+    document.getElementById('session').textContent = d.session || '--';
+    document.getElementById('market-name').textContent = d.market_name || 'Mercado BTC 15m';
+
+    const signal = d.signal || 'NEUTRAL';
+    const action = d.action || 'NO_TRADE';
+
+    document.getElementById('main-grid').innerHTML = `
+
+      <!-- Preços -->
+      <div class="card">
+        <div class="card-title">💰 Preços em Tempo Real</div>
+        <div class="price-row">
+          <span class="price-label">Spot Binance</span>
+          <span class="price-value blue">$${fmt(d.spot_price)}</span>
+        </div>
+        <div class="price-row">
+          <span class="price-label">Chainlink / Polymarket</span>
+          <span class="price-value" style="color:var(--text)">$${fmt(d.chainlink_price)}</span>
+        </div>
+        <div style="margin-top:14px;text-align:center;">
+          <div style="font-size:0.7rem;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:0.08em;">Tempo Restante</div>
+          <span class="time-badge">${d.time_left || '--:--'}</span>
+        </div>
+      </div>
+
+      <!-- Polymarket Odds -->
+      <div class="card">
+        <div class="card-title">🎲 Polymarket — Odds do Mercado</div>
+        <div class="odds-row">
+          <div class="odds-box up">
+            <div class="odds-label up">↑ UP</div>
+            <div class="odds-value up">${d.poly_up !== null && d.poly_up !== undefined ? d.poly_up + '¢' : '-'}</div>
+            ${d.edge_up ? `<div style="font-size:0.7rem;color:var(--muted);margin-top:4px;">Edge: ${d.edge_up > 0 ? '+' : ''}${d.edge_up}%</div>` : ''}
+          </div>
+          <div class="odds-box down">
+            <div class="odds-label down">↓ DOWN</div>
+            <div class="odds-value down">${d.poly_down !== null && d.poly_down !== undefined ? d.poly_down + '¢' : '-'}</div>
+            ${d.edge_down ? `<div style="font-size:0.7rem;color:var(--muted);margin-top:4px;">Edge: ${d.edge_down > 0 ? '+' : ''}${d.edge_down}%</div>` : ''}
+          </div>
+        </div>
+      </div>
+
+      <!-- Sinal Principal -->
+      <div class="card">
+        <div class="card-title">🎯 Sinal Direcional</div>
+        <div class="signal-box ${signal}">
+          <div class="signal-label">Previsão do Modelo</div>
+          <div class="signal-value ${signal}">${signal}</div>
+          <div class="prob-row">
+            <div class="prob-item">
+              <div class="prob-num up">${fmt(d.p_long, '', '%')}</div>
+              <div class="prob-lbl">Long</div>
+            </div>
+            <div class="prob-item">
+              <div class="prob-num down">${fmt(d.p_short, '', '%')}</div>
+              <div class="prob-lbl">Short</div>
+            </div>
+          </div>
+        </div>
+        <div class="action-box ${action}">
+          <div class="action-main ${action}">${d.signal_label || '-'}</div>
+          <div class="action-detail">${d.action_label || '-'}</div>
+        </div>
+      </div>
+
+      <!-- Indicadores Técnicos -->
+      <div class="card">
+        <div class="card-title">📈 Análise Técnica</div>
+        <div class="indicator-row">
+          <span class="ind-name">Heiken Ashi</span>
+          <span class="ind-value ${colorClass(d.heiken_color === 'green' ? 'up' : d.heiken_color === 'red' ? 'down' : 'neutral')}">${d.heiken_ashi || '-'}</span>
+        </div>
+        <div class="indicator-row">
+          <span class="ind-name">RSI (14)</span>
+          <span class="ind-value ${colorClass(d.rsi_direction)}">${d.rsi || '-'}</span>
+        </div>
+        <div class="indicator-row">
+          <span class="ind-name">MACD</span>
+          <span class="ind-value ${colorClass(d.macd_direction)}">${d.macd || '-'}</span>
+        </div>
+        <div class="indicator-row">
+          <span class="ind-name">VWAP</span>
+          <span class="ind-value ${colorClass(d.vwap_direction)}">$${fmt(d.vwap)} (${d.vwap_dist || '-'})</span>
+        </div>
+        <div class="indicator-row">
+          <span class="ind-name">Slope VWAP</span>
+          <span class="ind-value ${colorClass(d.vwap_direction)}">${d.vwap_slope || '-'}</span>
+        </div>
+      </div>
+
+      <!-- Regime de Mercado -->
+      <div class="card">
+        <div class="card-title">🌊 Regime de Mercado</div>
+        <div style="text-align:center;padding:20px 0;">
+          <span class="regime-badge ${d.regime_direction}">${d.regime || '-'}</span>
+        </div>
+      </div>
+
+    `;
+  }
+
+  // Conecta ao SSE para atualizações em tempo real
+  const evtSource = new EventSource('/api/stream');
+  evtSource.onmessage = function(e) {
+    try {
+      const data = JSON.parse(e.data);
+      if (data.error) {
+        document.getElementById('main-grid').innerHTML =
+          `<div class="error-msg">⚠️ Erro: ${data.error}<br><small>${data.timestamp || ''}</small></div>`;
+      } else {
+        renderDashboard(data);
+      }
+    } catch(err) {
+      console.error('Erro ao processar dados:', err);
+    }
+  };
+  evtSource.onerror = function() {
+    console.warn('SSE desconectado, tentando reconectar...');
+  };
+</script>
+</body>
+</html>
