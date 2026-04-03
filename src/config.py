@@ -44,7 +44,7 @@ CONFIG = {
         "polygon_rpc_urls": [
             u.strip() for u in os.environ.get("POLYGON_RPC_URLS", "").split(",") if u.strip()
         ],
-        "polygon_rpc_url": os.environ.get("POLYGON_RPC_URL", "https://polygon-rpc.com"),
+        "polygon_rpc_url": os.environ.get("POLYGON_RPC_URL", "https://1rpc.io/matic"),
         "polygon_wss_urls": [
             u.strip() for u in os.environ.get("POLYGON_WSS_URLS", "").split(",") if u.strip()
         ],

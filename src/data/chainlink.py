@@ -18,7 +18,7 @@ AGGREGATOR = CONFIG["chainlink"]["btc_usd_aggregator"]
 # Lista de RPCs Polygon disponíveis (com fallback)
 _rpc_urls = CONFIG["chainlink"]["polygon_rpc_urls"] or [CONFIG["chainlink"]["polygon_rpc_url"]]
 if not _rpc_urls:
-    _rpc_urls = ["https://polygon-rpc.com"]
+    _rpc_urls = ["https://1rpc.io/matic", "https://polygon.drpc.org"]
 
 # Cache de estado interno
 _preferred_rpc: Optional[str] = None
