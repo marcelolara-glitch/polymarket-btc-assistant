@@ -1,0 +1,7 @@
+# O banco de dados pode ser grande — não versionar no Git
+# Para compartilhar os dados, use um serviço de armazenamento externo (S3, Google Drive, etc.)
+data/backtest.db
+data/backtest_results.json
+
+# Manter a pasta data no repositório (com .gitkeep)
+!data/.gitkeep
