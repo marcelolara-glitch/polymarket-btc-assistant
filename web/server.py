@@ -43,6 +43,17 @@ from src.engines.probability import score_direction, apply_time_awareness
 from src.engines.edge import compute_edge, decide
 from src.utils.helpers import get_candle_window_timing, get_btc_session
 
+# Paper Trading
+from paper_trading.engine import (
+    init_db as pt_init_db,
+    try_open_order,
+    resolve_open_orders,
+    save_snapshot,
+    get_summary as pt_get_summary,
+    get_recent_orders,
+    get_open_orders,
+)
+
 app = FastAPI(title="Polymarket BTC 15m Assistant")
 
 # ─── Estado global compartilhado ────────────────────────────────────────────
@@ -349,9 +360,19 @@ async def analysis_loop():
     """Loop assíncrono que atualiza o estado global a cada ciclo."""
     global _state, _running
     _running = True
+    _snapshot_counter = 0
     while _running:
         try:
             _state = await asyncio.get_event_loop().run_in_executor(None, run_analysis_cycle)
+            # Paper Trading: tenta abrir ordem e resolve ordens pendentes
+            if _state and not _state.get("error"):
+                await asyncio.get_event_loop().run_in_executor(None, try_open_order, _state)
+                await asyncio.get_event_loop().run_in_executor(None, resolve_open_orders, _state)
+                # Salva snapshot de PnL a cada 4 ciclos (~1 minuto)
+                _snapshot_counter += 1
+                if _snapshot_counter >= 4:
+                    await asyncio.get_event_loop().run_in_executor(None, save_snapshot, _state)
+                    _snapshot_counter = 0
         except Exception as e:
             _state = {"error": str(e), "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC")}
         await asyncio.sleep(CONFIG.get("poll_interval_s", 15))
@@ -360,6 +381,8 @@ async def analysis_loop():
 @app.on_event("startup")
 async def startup_event():
     global _binance_stream, _polymarket_ws_stream
+    # Inicializa o banco de Paper Trading
+    pt_init_db()
     _binance_stream = start_binance_trade_stream()
     _polymarket_ws_stream = start_polymarket_chainlink_stream()
     await asyncio.sleep(2)
@@ -378,6 +401,18 @@ async def dashboard():
 async def get_state():
     """Retorna o estado atual como JSON (polling simples)."""
     return _state
+
+
+@app.get("/api/paper")
+async def get_paper_summary():
+    """Retorna o resumo completo do Paper Trading (banca, histórico, PnL)."""
+    return pt_get_summary()
+
+
+@app.get("/api/paper/orders")
+async def get_paper_orders():
+    """Retorna as ordens recentes do Paper Trading."""
+    return {"open": get_open_orders(), "recent": get_recent_orders(20)}
 
 
 @app.get("/api/stream")
