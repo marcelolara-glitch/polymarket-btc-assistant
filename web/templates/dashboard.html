@@ -179,6 +179,54 @@
       .grid { grid-template-columns: 1fr; }
       .signal-value { font-size: 1.5rem; }
     }
+
+    /* Paper Trading */
+    .pt-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .pt-stat {
+      background: rgba(255,255,255,0.03);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      text-align: center;
+    }
+    .pt-stat-label { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 4px; }
+    .pt-stat-value { font-size: 1.1rem; font-weight: 700; }
+    .pt-order-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(48,54,61,0.5);
+      font-size: 0.8rem;
+    }
+    .pt-order-row:last-child { border-bottom: none; }
+    .pt-badge {
+      display: inline-block;
+      border-radius: 4px;
+      padding: 2px 7px;
+      font-size: 0.7rem;
+      font-weight: 700;
+    }
+    .pt-badge.WIN  { background: rgba(63,185,80,0.15); color: var(--green); border: 1px solid var(--green); }
+    .pt-badge.LOSS { background: rgba(248,81,73,0.15); color: var(--red); border: 1px solid var(--red); }
+    .pt-badge.OPEN { background: rgba(88,166,255,0.15); color: var(--blue); border: 1px solid var(--blue); }
+    .pt-badge.UP   { background: rgba(63,185,80,0.1); color: var(--green); }
+    .pt-badge.DOWN { background: rgba(248,81,73,0.1); color: var(--red); }
+    .pnl-positive { color: var(--green); }
+    .pnl-negative { color: var(--red); }
+    .pnl-zero     { color: var(--muted); }
+    #pt-chart-container {
+      width: 100%;
+      height: 120px;
+      margin-top: 10px;
+      position: relative;
+    }
+    #pt-chart { width: 100%; height: 100%; }
   </style>
 </head>
 <body>
@@ -197,6 +245,9 @@
 <div class="grid" id="main-grid">
   <div class="loading">⏳ Conectando aos streams de dados... aguarde alguns segundos.</div>
 </div>
+
+<!-- Seção de Paper Trading (atualizada separadamente) -->
+<div id="paper-section" style="margin-top:16px;"></div>
 
 <script>
   function colorClass(direction) {
@@ -312,7 +363,168 @@
     `;
   }
 
-  // Conecta ao SSE para atualizações em tempo real
+  // ─── Paper Trading ────────────────────────────────────────────────────────
+  let _ptChart = null;
+
+  function pnlClass(v) {
+    if (!v && v !== 0) return 'pnl-zero';
+    return v > 0 ? 'pnl-positive' : v < 0 ? 'pnl-negative' : 'pnl-zero';
+  }
+
+  function fmtPnl(v) {
+    if (v === null || v === undefined) return '-';
+    const sign = v > 0 ? '+' : '';
+    return `${sign}$${v.toFixed(2)}`;
+  }
+
+  function fmtTs(ts) {
+    if (!ts) return '-';
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+  }
+
+  function renderPaperTrading(pt) {
+    const roi = pt.roi || 0;
+    const roiClass = roi > 0 ? 'pnl-positive' : roi < 0 ? 'pnl-negative' : 'pnl-zero';
+    const roiSign = roi > 0 ? '+' : '';
+    const winRate = pt.win_rate || 0;
+    const winRateClass = winRate >= 60 ? 'pnl-positive' : winRate >= 50 ? 'yellow' : 'pnl-negative';
+
+    // Ordens recentes
+    const orders = pt.recent_orders || [];
+    const ordersHtml = orders.length === 0
+      ? '<div style="color:var(--muted);font-size:0.8rem;padding:10px 0;">Nenhuma ordem ainda. Aguardando sinal de entrada...</div>'
+      : orders.map(o => {
+          const pnlHtml = o.pnl !== null && o.pnl !== undefined
+            ? `<span class="${pnlClass(o.pnl)}">${fmtPnl(o.pnl)}</span>`
+            : `<span class="pnl-zero">aberta</span>`;
+          return `
+            <div class="pt-order-row">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="pt-badge ${o.status}">${o.status}</span>
+                <span class="pt-badge ${o.side}">${o.side}</span>
+                <span style="color:var(--muted);">${fmtTs(o.opened_ts)}</span>
+              </div>
+              <div style="text-align:right;">
+                <div>$${o.bet_amount.toFixed(2)} @ ${(o.odd*100).toFixed(0)}¢</div>
+                <div>${pnlHtml}</div>
+              </div>
+            </div>`;
+        }).join('');
+
+    // Gráfico de PnL (canvas sparkline)
+    const history = pt.pnl_history || [];
+
+    document.getElementById('paper-section').innerHTML = `
+      <div style="margin-bottom:8px;font-size:0.7rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);">🎯 Paper Trading — Simulação com Banca Virtual</div>
+      <div class="grid">
+        <!-- Card: Resumo da Banca -->
+        <div class="card">
+          <div class="card-title">💰 Banca Virtual</div>
+          <div class="pt-stats-grid">
+            <div class="pt-stat">
+              <div class="pt-stat-label">Saldo Atual</div>
+              <div class="pt-stat-value blue">$${(pt.balance || 0).toFixed(2)}</div>
+            </div>
+            <div class="pt-stat">
+              <div class="pt-stat-label">PnL Total</div>
+              <div class="pt-stat-value ${roiClass}">${fmtPnl(pt.total_pnl)}</div>
+            </div>
+            <div class="pt-stat">
+              <div class="pt-stat-label">ROI</div>
+              <div class="pt-stat-value ${roiClass}">${roiSign}${roi.toFixed(2)}%</div>
+            </div>
+            <div class="pt-stat">
+              <div class="pt-stat-label">Win Rate</div>
+              <div class="pt-stat-value ${winRateClass}">${winRate.toFixed(1)}%</div>
+            </div>
+            <div class="pt-stat">
+              <div class="pt-stat-label">Apostas</div>
+              <div class="pt-stat-value">${pt.total_bets || 0}</div>
+            </div>
+            <div class="pt-stat">
+              <div class="pt-stat-label">✅ / ❌</div>
+              <div class="pt-stat-value"><span class="pnl-positive">${pt.wins || 0}</span> / <span class="pnl-negative">${pt.losses || 0}</span></div>
+            </div>
+          </div>
+          ${history.length > 1 ? `
+          <div class="card-title" style="margin-top:8px;">📈 Evolução da Banca</div>
+          <div id="pt-chart-container">
+            <canvas id="pt-chart"></canvas>
+          </div>` : '<div style="color:var(--muted);font-size:0.75rem;text-align:center;padding:10px 0;">Gráfico disponível após as primeiras apostas</div>'}
+        </div>
+
+        <!-- Card: Histórico de Ordens -->
+        <div class="card">
+          <div class="card-title">📋 Histórico de Apostas (últimas ${orders.length})</div>
+          ${ordersHtml}
+        </div>
+      </div>
+    `;
+
+    // Desenha o sparkline de PnL com canvas
+    if (history.length > 1) {
+      const canvas = document.getElementById('pt-chart');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      canvas.width = canvas.offsetWidth;
+      canvas.height = canvas.offsetHeight;
+
+      const values = history.map(h => h.balance);
+      const minV = Math.min(...values);
+      const maxV = Math.max(...values);
+      const range = maxV - minV || 1;
+      const w = canvas.width;
+      const h = canvas.height;
+      const pad = 8;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Linha de referência (banca inicial)
+      const refY = h - pad - ((1000 - minV) / range) * (h - pad * 2);
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(139,148,158,0.3)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad, refY);
+      ctx.lineTo(w - pad, refY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Linha de PnL
+      const lastVal = values[values.length - 1];
+      const lineColor = lastVal >= 1000 ? '#3fb950' : '#f85149';
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      values.forEach((v, i) => {
+        const x = pad + (i / (values.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - minV) / range) * (h - pad * 2);
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      // Ponto final
+      const lastX = w - pad;
+      const lastY = h - pad - ((lastVal - minV) / range) * (h - pad * 2);
+      ctx.fillStyle = lineColor;
+      ctx.beginPath();
+      ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Atualiza Paper Trading a cada 15 segundos
+  function fetchPaperTrading() {
+    fetch('/api/paper')
+      .then(r => r.json())
+      .then(data => renderPaperTrading(data))
+      .catch(err => console.warn('Erro ao buscar paper trading:', err));
+  }
+  fetchPaperTrading();
+  setInterval(fetchPaperTrading, 15000);
+
+  // ─── SSE para dados de mercado ─────────────────────────────────────────────
   const evtSource = new EventSource('/api/stream');
   evtSource.onmessage = function(e) {
     try {
