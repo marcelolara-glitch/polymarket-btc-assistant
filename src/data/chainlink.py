@@ -10,6 +10,9 @@ import requests
 from datetime import datetime, timezone
 from typing import Optional
 from src.config import CONFIG
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 # Endereço do agregador Chainlink BTC/USD na Polygon
@@ -55,7 +58,8 @@ def _eth_call(rpc_url: str, to: str, data: str, timeout: float = 3.0) -> Optiona
         resp.raise_for_status()
         result = resp.json()
         return result.get("result")
-    except Exception:
+    except Exception as e:
+        logger.debug("[Chainlink] eth_call falhou em %s: %s", rpc_url, e)
         return None
 
 
@@ -135,16 +139,24 @@ def fetch_chainlink_btc_usd() -> Optional[dict]:
         if _cached_decimals is None:
             decimals = _fetch_decimals(rpc_url)
             if decimals is None:
+                logger.debug("[Chainlink] Falha ao buscar decimals em %s", rpc_url)
                 continue
             _cached_decimals = decimals
+            logger.debug("[Chainlink] Decimals=%d via %s", decimals, rpc_url)
 
+        t0 = time.time()
         result = _fetch_latest_round_data(rpc_url, _cached_decimals)
         if result is not None:
             _preferred_rpc = rpc_url
+            age_s = (datetime.now(timezone.utc) - result["updated_at"]).total_seconds()
+            logger.debug("[Chainlink] BTC/USD=$%.2f | atualizado há %.0fs | RPC=%s (%.2fs)",
+                         result["price"], age_s, rpc_url.split("/")[2], time.time() - t0)
             return {
                 "price": result["price"],
                 "updated_at": result["updated_at"],
                 "source": "chainlink_http",
             }
+        logger.debug("[Chainlink] RPC %s não retornou dados", rpc_url)
 
+    logger.warning("[Chainlink] Todos os RPCs falharam (%d tentativas)", len(rpc_list))
     return None

@@ -227,6 +227,74 @@
       position: relative;
     }
     #pt-chart { width: 100%; height: 100%; }
+
+    /* Console de Logs */
+    #console-section {
+      margin-top: 16px;
+    }
+    .console-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px 10px 0 0;
+      padding: 10px 16px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .console-header h3 {
+      font-size: 0.8rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+    .console-controls { display: flex; gap: 8px; align-items: center; }
+    .console-controls select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 0.75rem;
+    }
+    .console-controls button {
+      background: rgba(88,166,255,0.1);
+      color: var(--blue);
+      border: 1px solid var(--blue);
+      border-radius: 4px;
+      padding: 3px 10px;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    #console-body {
+      background: #0a0e13;
+      border: 1px solid var(--border);
+      border-top: none;
+      border-radius: 0 0 10px 10px;
+      padding: 12px;
+      max-height: 400px;
+      overflow-y: auto;
+      font-family: 'Courier New', monospace;
+      font-size: 0.72rem;
+      line-height: 1.6;
+    }
+    .log-entry { display: flex; gap: 8px; padding: 2px 0; border-bottom: 1px solid rgba(48,54,61,0.3); }
+    .log-entry:last-child { border-bottom: none; }
+    .log-ts { color: #4a5568; min-width: 85px; flex-shrink: 0; }
+    .log-level { min-width: 60px; flex-shrink: 0; font-weight: 700; }
+    .log-level.DEBUG { color: #4a5568; }
+    .log-level.INFO { color: var(--blue); }
+    .log-level.WARNING { color: var(--yellow); }
+    .log-level.ERROR { color: var(--red); }
+    .log-level.CRITICAL { color: #ff0000; }
+    .log-module { color: var(--purple); min-width: 120px; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .log-msg { color: var(--text); flex: 1; word-break: break-word; }
+    .log-msg.ENTER { color: var(--green); font-weight: 700; }
+    .log-msg.ERROR { color: var(--red); }
+    .log-msg.WARNING { color: var(--yellow); }
+    .console-empty { color: var(--muted); text-align: center; padding: 20px; font-size: 0.8rem; }
   </style>
 </head>
 <body>
@@ -248,6 +316,26 @@
 
 <!-- Seção de Paper Trading (atualizada separadamente) -->
 <div id="paper-section" style="margin-top:16px;"></div>
+
+<!-- Console de Logs -->
+<div id="console-section">
+  <div class="console-header" onclick="toggleConsole()">
+    <h3>🖥️ Console de Logs <span id="console-toggle-icon">▼</span></h3>
+    <div class="console-controls" onclick="event.stopPropagation()">
+      <select id="log-level-select" onchange="fetchLogs()">
+        <option value="INFO">INFO+</option>
+        <option value="DEBUG">DEBUG (tudo)</option>
+        <option value="WARNING">WARNING+</option>
+        <option value="ERROR">ERROR+</option>
+      </select>
+      <button onclick="fetchLogs()">↻ Atualizar</button>
+      <button onclick="toggleAutoScroll()" id="autoscroll-btn">📌 Auto</button>
+    </div>
+  </div>
+  <div id="console-body">
+    <div class="console-empty">Aguardando logs... o console atualiza a cada 10 segundos.</div>
+  </div>
+</div>
 
 <script>
   function colorClass(direction) {
@@ -643,6 +731,65 @@
       evtSource.close();
     };
   } catch(e) { /* SSE não suportado, polling cobre */ }
+
+  // ─── Console de Logs ─────────────────────────────────────────────────────────
+  let consoleVisible = true;
+  let autoScroll = true;
+
+  function toggleConsole() {
+    consoleVisible = !consoleVisible;
+    document.getElementById('console-body').style.display = consoleVisible ? 'block' : 'none';
+    document.getElementById('console-toggle-icon').textContent = consoleVisible ? '▼' : '▶';
+  }
+
+  function toggleAutoScroll() {
+    autoScroll = !autoScroll;
+    const btn = document.getElementById('autoscroll-btn');
+    btn.style.background = autoScroll ? 'rgba(63,185,80,0.15)' : 'rgba(88,166,255,0.1)';
+    btn.style.color = autoScroll ? 'var(--green)' : 'var(--blue)';
+    btn.style.borderColor = autoScroll ? 'var(--green)' : 'var(--blue)';
+  }
+
+  const LEVEL_COLORS = {
+    DEBUG: '#4a5568', INFO: 'var(--blue)', WARNING: 'var(--yellow)',
+    ERROR: 'var(--red)', CRITICAL: '#ff0000'
+  };
+
+  function renderLogs(logs) {
+    const body = document.getElementById('console-body');
+    if (!logs || logs.length === 0) {
+      body.innerHTML = '<div class="console-empty">Nenhum log encontrado para o nível selecionado.</div>';
+      return;
+    }
+    const html = logs.map(entry => {
+      const isEnter = entry.msg && entry.msg.includes('✅ ENTER');
+      const isError = entry.level === 'ERROR' || entry.level === 'CRITICAL';
+      const isWarn  = entry.level === 'WARNING';
+      const msgClass = isEnter ? 'ENTER' : isError ? 'ERROR' : isWarn ? 'WARNING' : '';
+      const tsShort = entry.ts ? entry.ts.substring(11, 19) : '';
+      const modShort = (entry.module || '').replace('polymarket.', '');
+      return `<div class="log-entry">
+        <span class="log-ts">${tsShort}</span>
+        <span class="log-level ${entry.level}">${entry.level}</span>
+        <span class="log-module" title="${entry.module || ''}">${modShort}</span>
+        <span class="log-msg ${msgClass}">${entry.msg || ''}</span>
+      </div>`;
+    }).join('');
+    body.innerHTML = html;
+    if (autoScroll) body.scrollTop = body.scrollHeight;
+  }
+
+  function fetchLogs() {
+    const level = document.getElementById('log-level-select').value;
+    fetch(`/api/logs?level=${level}&limit=150`)
+      .then(r => r.json())
+      .then(data => renderLogs(data.logs || []))
+      .catch(err => console.warn('Erro ao buscar logs:', err));
+  }
+
+  // Primeira carga e atualização a cada 10 segundos
+  fetchLogs();
+  setInterval(fetchLogs, 10000);
 </script>
 </body>
 </html>
