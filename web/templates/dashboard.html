@@ -260,15 +260,58 @@
     return v !== null && v !== undefined ? `${prefix}${v}${suffix}` : '-';
   }
 
+  function fmtLocalTime(ts) {
+    if (!ts) return '-';
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+  }
+
+  function fmtCurrency(v) {
+    if (v === null || v === undefined) return '-';
+    return '$' + Number(v).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+  }
+
   function renderDashboard(d) {
     document.getElementById('timestamp').textContent = d.timestamp || '--:-- UTC';
     document.getElementById('session').textContent = d.session || '--';
-    document.getElementById('market-name').textContent = d.market_name || 'Mercado BTC 15m';
+    // Atualiza o nome do mercado com link clicável
+    const mktEl = document.getElementById('market-name');
+    if (d.market_url) {
+      mktEl.innerHTML = `<a href="${d.market_url}" target="_blank" style="color:var(--blue);text-decoration:none;">${d.market_name || 'Mercado BTC 15m'} ↗</a>`;
+    } else {
+      mktEl.textContent = d.market_name || 'Mercado BTC 15m';
+    }
 
     const signal = d.signal || 'NEUTRAL';
     const action = d.action || 'NO_TRADE';
 
     document.getElementById('main-grid').innerHTML = `
+
+      <!-- Mercado Ativo -->
+      <div class="card">
+        <div class="card-title">🔗 Mercado Ativo</div>
+        <div class="price-row">
+          <span class="price-label">Nome</span>
+          <span style="font-size:0.8rem;font-weight:600;color:var(--text);text-align:right;max-width:65%;">${d.market_name || '-'}</span>
+        </div>
+        <div class="price-row">
+          <span class="price-label">Início do período</span>
+          <span style="font-size:0.85rem;font-weight:600;color:var(--muted);">${fmtLocalTime(d.market_start_ts)}</span>
+        </div>
+        <div class="price-row">
+          <span class="price-label">Encerramento</span>
+          <span style="font-size:0.85rem;font-weight:600;color:var(--yellow);">${fmtLocalTime(d.market_end_ts)}</span>
+        </div>
+        <div class="price-row">
+          <span class="price-label">Liquidez</span>
+          <span style="font-size:0.85rem;font-weight:600;color:var(--green);">${fmtCurrency(d.market_liquidity)}</span>
+        </div>
+        <div class="price-row">
+          <span class="price-label">Volume 24h</span>
+          <span style="font-size:0.85rem;font-weight:600;color:var(--blue);">${fmtCurrency(d.market_volume)}</span>
+        </div>
+        ${d.market_url ? `<div style="margin-top:10px;text-align:center;"><a href="${d.market_url}" target="_blank" style="font-size:0.75rem;color:var(--blue);text-decoration:none;border:1px solid var(--blue);border-radius:4px;padding:4px 10px;">Abrir no Polymarket ↗</a></div>` : ''}
+      </div>
 
       <!-- Preços -->
       <div class="card">
@@ -398,17 +441,29 @@
           const pnlHtml = o.pnl !== null && o.pnl !== undefined
             ? `<span class="${pnlClass(o.pnl)}">${fmtPnl(o.pnl)}</span>`
             : `<span class="pnl-zero">aberta</span>`;
+          const spotEntry = o.spot_price ? `<span style="color:var(--muted);font-size:0.72rem;">BTC $${Number(o.spot_price).toLocaleString('en-US', {maximumFractionDigits:0})}</span>` : '';
+          const confHtml = o.confidence ? `<span style="color:var(--muted);font-size:0.72rem;">${(o.confidence*100).toFixed(0)}% conf</span>` : '';
+          const marketLabel = o.market_question
+            ? `<div style="font-size:0.7rem;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:200px;">${o.market_question}</div>`
+            : '';
           return `
-            <div class="pt-order-row">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span class="pt-badge ${o.status}">${o.status}</span>
-                <span class="pt-badge ${o.side}">${o.side}</span>
-                <span style="color:var(--muted);">${fmtTs(o.opened_ts)}</span>
+            <div class="pt-order-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
+              <div style="display:flex;align-items:center;gap:6px;width:100%;justify-content:space-between;">
+                <div style="display:flex;align-items:center;gap:5px;">
+                  <span class="pt-badge ${o.status}">${o.status}</span>
+                  <span class="pt-badge ${o.side}">${o.side}</span>
+                  <span style="color:var(--muted);font-size:0.75rem;">${fmtTs(o.opened_ts)}</span>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-size:0.82rem;font-weight:600;">$${o.bet_amount.toFixed(2)} @ ${(o.odd*100).toFixed(0)}¢</div>
+                  <div>${pnlHtml}</div>
+                </div>
               </div>
-              <div style="text-align:right;">
-                <div>$${o.bet_amount.toFixed(2)} @ ${(o.odd*100).toFixed(0)}¢</div>
-                <div>${pnlHtml}</div>
+              <div style="display:flex;gap:10px;">
+                ${spotEntry}
+                ${confHtml}
               </div>
+              ${marketLabel}
             </div>`;
         }).join('');
 
