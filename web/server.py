@@ -201,19 +201,49 @@ def run_analysis_cycle() -> dict:
     poly_ws_tick = _polymarket_ws_stream.get_last() if _polymarket_ws_stream else None
     poly_ws_price = poly_ws_tick["price"] if poly_ws_tick else None
 
-    try:
-        klines_1m = fetch_klines(interval="1m", limit=240)
-        klines_5m = fetch_klines(interval="5m", limit=200)
-        last_price = fetch_last_price()
-    except Exception as e:
-        return {"error": f"Erro ao buscar klines: {e}", "timestamp": datetime.now(timezone.utc).isoformat()}
+    # ─── Paralelizar todas as chamadas HTTP pesadas com ThreadPoolExecutor ───
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    results = {}
+    errors = {}
 
-    if poly_ws_price:
-        chainlink = {"price": poly_ws_price, "source": "polymarket_ws"}
-    else:
-        chainlink = fetch_chainlink_btc_usd()
+    def _fetch_klines_1m():
+        return fetch_klines(interval="1m", limit=240)
+    def _fetch_klines_5m():
+        return fetch_klines(interval="5m", limit=200)
+    def _fetch_last_price():
+        return fetch_last_price()
+    def _fetch_chainlink():
+        if poly_ws_price:
+            return {"price": poly_ws_price, "source": "polymarket_ws"}
+        return fetch_chainlink_btc_usd()
+    def _fetch_poly():
+        return fetch_polymarket_snapshot()
 
-    poly = fetch_polymarket_snapshot()
+    tasks = {
+        "klines_1m": _fetch_klines_1m,
+        "klines_5m": _fetch_klines_5m,
+        "last_price": _fetch_last_price,
+        "chainlink": _fetch_chainlink,
+        "poly": _fetch_poly,
+    }
+
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        futures = {executor.submit(fn): name for name, fn in tasks.items()}
+        for future in as_completed(futures):
+            name = futures[future]
+            try:
+                results[name] = future.result()
+            except Exception as e:
+                errors[name] = str(e)
+
+    if "klines_1m" in errors or "last_price" in errors:
+        return {"error": f"Erro ao buscar klines: {errors.get('klines_1m') or errors.get('last_price')}", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+    klines_1m = results.get("klines_1m", [])
+    klines_5m = results.get("klines_5m", [])
+    last_price = results.get("last_price")
+    chainlink = results.get("chainlink")
+    poly = results.get("poly", {"ok": False, "reason": "fetch_error"})
 
     settlement_left_min = None
     if poly.get("ok") and poly.get("market", {}).get("endDate"):
@@ -420,6 +450,21 @@ def run_analysis_cycle() -> dict:
         "market_resolution_source": market_resolution_source,
         # Price to Beat: preço BTC de referência no início do período
         "price_to_beat": round(price_to_beat, 2) if price_to_beat else None,
+        # Campos internos para o Paper Trading (estrutura aninhada esperada pelo engine)
+        "_rec": {
+            "action": action,
+            "side": side,
+            "phase": phase,
+            "strength": strength,
+            "reason": reason,
+        },
+        "_poly": {
+            "ok": poly.get("ok", False),
+            "market": poly.get("market", {}),
+            "prices": poly.get("prices", {}),
+            "orderbook": poly.get("orderbook", {}),
+        },
+        "_spot_price": round(spot_price, 2) if spot_price else None,
     }
 
 
@@ -433,16 +478,24 @@ async def analysis_loop():
             _state = await asyncio.get_event_loop().run_in_executor(None, run_analysis_cycle)
             # Paper Trading: tenta abrir ordem e resolve ordens pendentes
             if _state and not _state.get("error"):
-                await asyncio.get_event_loop().run_in_executor(None, try_open_order, _state)
-                await asyncio.get_event_loop().run_in_executor(None, resolve_open_orders, _state)
+                # Monta o estado no formato esperado pelo engine do Paper Trading
+                pt_state = {
+                    "rec": _state.get("_rec", {}),
+                    "poly": _state.get("_poly", {}),
+                    "spot_price": _state.get("_spot_price"),
+                    "price_to_beat": _state.get("price_to_beat"),
+                    "time_left_min": _state.get("time_left_min"),
+                }
+                await asyncio.get_event_loop().run_in_executor(None, try_open_order, pt_state)
+                await asyncio.get_event_loop().run_in_executor(None, resolve_open_orders, pt_state)
                 # Salva snapshot de PnL a cada 4 ciclos (~1 minuto)
                 _snapshot_counter += 1
                 if _snapshot_counter >= 4:
-                    await asyncio.get_event_loop().run_in_executor(None, save_snapshot, _state)
+                    await asyncio.get_event_loop().run_in_executor(None, save_snapshot, pt_state)
                     _snapshot_counter = 0
         except Exception as e:
             _state = {"error": str(e), "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC")}
-        await asyncio.sleep(CONFIG.get("poll_interval_s", 15))
+        await asyncio.sleep(CONFIG.get("poll_interval_s", 12))
 
 
 @app.on_event("startup")
