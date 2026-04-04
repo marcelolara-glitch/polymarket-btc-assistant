@@ -316,14 +316,27 @@
       <!-- Preços -->
       <div class="card">
         <div class="card-title">💰 Preços em Tempo Real</div>
+        ${d.price_to_beat ? `
+        <div style="background:rgba(255,200,0,0.08);border:1px solid rgba(255,200,0,0.3);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+          <div style="font-size:0.65rem;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:var(--yellow);margin-bottom:4px;">Price to Beat</div>
+          <div style="font-size:1.4rem;font-weight:800;color:var(--yellow);">$${Number(d.price_to_beat).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}</div>
+          <div style="font-size:0.68rem;color:var(--muted);margin-top:2px;">Preço Chainlink no início do período</div>
+        </div>` : ''}
         <div class="price-row">
-          <span class="price-label">Spot Binance</span>
-          <span class="price-value blue">$${fmt(d.spot_price)}</span>
+          <span class="price-label">Preço Atual (Spot)</span>
+          <span class="price-value ${d.spot_price && d.price_to_beat ? (d.spot_price >= d.price_to_beat ? 'up' : 'down') : 'blue'}">$${fmt(d.spot_price)}</span>
         </div>
         <div class="price-row">
           <span class="price-label">Chainlink / Polymarket</span>
           <span class="price-value" style="color:var(--text)">$${fmt(d.chainlink_price)}</span>
         </div>
+        ${d.price_to_beat && d.spot_price ? `
+        <div class="price-row" style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.05);">
+          <span class="price-label">Variação</span>
+          <span style="font-size:0.85rem;font-weight:700;color:${d.spot_price >= d.price_to_beat ? 'var(--green)' : 'var(--red)'}">
+            ${d.spot_price >= d.price_to_beat ? '↑' : '↓'} $${Math.abs(d.spot_price - d.price_to_beat).toFixed(2)} (${((d.spot_price - d.price_to_beat) / d.price_to_beat * 100).toFixed(3)}%)
+          </span>
+        </div>` : ''}
         <div style="margin-top:14px;text-align:center;">
           <div style="font-size:0.7rem;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:0.08em;">Tempo Restante</div>
           <span class="time-badge">${d.time_left || '--:--'}</span>
@@ -579,24 +592,57 @@
   fetchPaperTrading();
   setInterval(fetchPaperTrading, 15000);
 
-  // ─── SSE para dados de mercado ─────────────────────────────────────────────
-  const evtSource = new EventSource('/api/stream');
-  evtSource.onmessage = function(e) {
-    try {
-      const data = JSON.parse(e.data);
-      if (data.error) {
-        document.getElementById('main-grid').innerHTML =
-          `<div class="error-msg">⚠️ Erro: ${data.error}<br><small>${data.timestamp || ''}</small></div>`;
-      } else {
-        renderDashboard(data);
-      }
-    } catch(err) {
-      console.error('Erro ao processar dados:', err);
-    }
-  };
-  evtSource.onerror = function() {
-    console.warn('SSE desconectado, tentando reconectar...');
-  };
+  // ─── Atualização de dados via polling (mais robusto que SSE em mobile) ───────────
+  let lastTs = null;
+  let pollErrors = 0;
+
+  function fetchDashboard() {
+    fetch('/api/state')
+      .then(r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(data => {
+        pollErrors = 0;
+        if (data.error) {
+          document.getElementById('main-grid').innerHTML =
+            `<div class="error-msg">⚠️ Erro: ${data.error}<br><small>${data.timestamp || ''}</small></div>`;
+        } else if (data.timestamp !== lastTs) {
+          lastTs = data.timestamp;
+          renderDashboard(data);
+        }
+      })
+      .catch(err => {
+        pollErrors++;
+        console.warn('Erro ao buscar estado (' + pollErrors + '):', err);
+        if (pollErrors >= 5) {
+          document.getElementById('main-grid').innerHTML =
+            '<div class="error-msg">⚠️ Sem conexão com o servidor. Verifique se o assistente está rodando.</div>';
+        }
+      });
+  }
+
+  // Primeira carga imediata, depois a cada 5 segundos
+  fetchDashboard();
+  setInterval(fetchDashboard, 5000);
+
+  // SSE como canal secundário (para atualizacões instantâneas quando disponível)
+  try {
+    const evtSource = new EventSource('/api/stream');
+    evtSource.onmessage = function(e) {
+      try {
+        const data = JSON.parse(e.data);
+        if (!data.error && data.timestamp !== lastTs) {
+          lastTs = data.timestamp;
+          renderDashboard(data);
+        }
+      } catch(err) { /* ignora erros de parse */ }
+    };
+    evtSource.onerror = function() {
+      // SSE falhou, o polling já cobre
+      evtSource.close();
+    };
+  } catch(e) { /* SSE não suportado, polling cobre */ }
 </script>
 </body>
 </html>
