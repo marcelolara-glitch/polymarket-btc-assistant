@@ -612,7 +612,10 @@
 
         <!-- Card: Histórico de Ordens -->
         <div class="card">
-          <div class="card-title">📋 Histórico de Apostas (últimas ${orders.length})</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin-bottom:0;">📋 Histórico de Apostas (últimas ${orders.length})</div>
+            <button id="btn-resolve" onclick="resolveOpenOrders()" style="background:rgba(56,139,253,0.15);border:1px solid rgba(56,139,253,0.4);color:#58a6ff;padding:4px 10px;border-radius:6px;font-size:0.72rem;cursor:pointer;font-weight:600;" title="Consulta a Polymarket e fecha apostas com mercados já encerrados">⚡ Resolver Apostas</button>
+          </div>
           ${ordersHtml}
         </div>
       </div>
@@ -668,6 +671,35 @@
       ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  // Resolve apostas abertas via endpoint POST
+  function resolveOpenOrders() {
+    const btn = document.getElementById('btn-resolve');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Resolvendo...';
+    }
+    fetch('/api/paper/resolve', { method: 'POST' })
+      .then(r => r.json())
+      .then(data => {
+        if (data.ok && data.summary) {
+          renderPaperTrading(data.summary);
+        }
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '✅ Resolvido!';
+          setTimeout(() => { btn.textContent = '⚡ Resolver Apostas'; }, 3000);
+        }
+      })
+      .catch(err => {
+        console.warn('Erro ao resolver apostas:', err);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '❌ Erro';
+          setTimeout(() => { btn.textContent = '⚡ Resolver Apostas'; }, 3000);
+        }
+      });
   }
 
   // Atualiza Paper Trading a cada 15 segundos

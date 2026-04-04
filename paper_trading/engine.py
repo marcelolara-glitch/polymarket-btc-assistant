@@ -360,63 +360,124 @@ def resolve_open_orders(state: dict):
         )
 
 
+def _parse_outcome_from_market(m: dict) -> Optional[str]:
+    """
+    Extrai o resultado ("UP" ou "DOWN") de um dict de mercado da Polymarket.
+
+    A Polymarket BTC 15m resolve via outcomePrices: o outcome com preço "1" (100%)
+    é o vencedor. Os campos winner/resolvedOutcome/winnerOutcome são sempre None
+    para mercados automaticamente resolvidos desta série.
+
+    Retorna "UP", "DOWN" ou None se não resolvido ainda.
+    """
+    # Normaliza outcomePrices e outcomes
+    outcome_prices = m.get("outcomePrices", [])
+    if isinstance(outcome_prices, str):
+        try:
+            outcome_prices = json.loads(outcome_prices)
+        except Exception:
+            outcome_prices = []
+
+    outcomes = m.get("outcomes", [])
+    if isinstance(outcomes, str):
+        try:
+            outcomes = json.loads(outcomes)
+        except Exception:
+            outcomes = []
+
+    # Verifica se o mercado está fechado e resolvido
+    if not m.get("closed", False):
+        return None
+
+    # Verifica campos explícitos de resolução (raramente preenchidos, mas verifica por segurança)
+    winner = m.get("winner") or m.get("resolvedOutcome") or m.get("winnerOutcome")
+    if winner:
+        w = str(winner).upper()
+        if "UP" in w or "YES" in w:
+            return "UP"
+        if "DOWN" in w or "NO" in w:
+            return "DOWN"
+
+    # Método principal: outcomePrices — o vencedor tem preço 1.0 (ou >= 0.99)
+    for i, price in enumerate(outcome_prices):
+        try:
+            if float(price) >= 0.99:
+                label = str(outcomes[i]).upper() if i < len(outcomes) else ""
+                if "UP" in label or "YES" in label:
+                    return "UP"
+                if "DOWN" in label or "NO" in label:
+                    return "DOWN"
+        except Exception:
+            pass
+
+    return None
+
+
 def _fetch_market_result(market_id: str, poly_state: dict) -> Optional[str]:
     """
     Tenta determinar o resultado de um mercado encerrado.
+
+    Estratégia de busca em duas etapas:
+      1. Busca direta pelo ID numérico via GET /markets/{id} (rápido e preciso).
+      2. Fallback: varre os últimos eventos fechados da série e compara IDs.
+
     Retorna "UP", "DOWN" ou None se ainda não resolvido.
     """
     try:
-        from src.data.polymarket import fetch_live_events_by_series_id, flatten_event_markets
+        from src.data.polymarket import (
+            fetch_market_by_id,
+            fetch_live_events_by_series_id,
+            flatten_event_markets,
+        )
         from src.config import CONFIG
 
-        # Busca mercados recentemente encerrados
+        # ── Etapa 1: Busca direta pelo ID numérico ──────────────────────────────
+        # O market_id pode ser numérico ("595738"), conditionId ("0x...") ou slug.
+        # A Gamma API aceita ID numérico em /markets/{id}.
+        market_id_str = str(market_id)
+        if market_id_str.isdigit():
+            m = fetch_market_by_id(market_id_str)
+            if m:
+                result = _parse_outcome_from_market(m)
+                if result:
+                    logger.debug(
+                        "[PaperTrading] Resultado do mercado %s via busca direta: %s",
+                        market_id, result
+                    )
+                    return result
+                # Mercado encontrado mas ainda não resolvido
+                if not m.get("closed", False):
+                    return None
+
+        # ── Etapa 2: Fallback — varre eventos fechados recentes da série ────────
         events = fetch_live_events_by_series_id(
             CONFIG["polymarket"]["series_id"],
             limit=50,
-            closed=True
+            closed=True,
+            ascending=False,  # mais recentes primeiro
         )
         markets = flatten_event_markets(events)
 
         for m in markets:
-            mid = m.get("id") or m.get("conditionId") or m.get("slug", "")
-            if mid != market_id:
+            # Compara por id (numérico), conditionId (0x...) ou slug
+            mid_candidates = [
+                str(m.get("id", "")),
+                str(m.get("conditionId", "")),
+                str(m.get("slug", "")),
+            ]
+            if market_id_str not in mid_candidates:
                 continue
 
-            # Verifica o campo de resolução
-            winner = m.get("winner") or m.get("resolvedOutcome") or m.get("winnerOutcome")
-            if winner:
-                w = str(winner).upper()
-                if "UP" in w or "YES" in w:
-                    return "UP"
-                if "DOWN" in w or "NO" in w:
-                    return "DOWN"
+            result = _parse_outcome_from_market(m)
+            if result:
+                logger.debug(
+                    "[PaperTrading] Resultado do mercado %s via fallback de série: %s",
+                    market_id, result
+                )
+                return result
 
-            # Verifica pelos preços finais (1.0 = vencedor)
-            outcome_prices = m.get("outcomePrices", [])
-            if isinstance(outcome_prices, str):
-                try:
-                    outcome_prices = json.loads(outcome_prices)
-                except Exception:
-                    pass
-            outcomes = m.get("outcomes", [])
-            if isinstance(outcomes, str):
-                try:
-                    outcomes = json.loads(outcomes)
-                except Exception:
-                    pass
-
-            for i, price in enumerate(outcome_prices):
-                try:
-                    if float(price) >= 0.99:
-                        label = str(outcomes[i]).upper() if i < len(outcomes) else ""
-                        if "UP" in label or "YES" in label:
-                            return "UP"
-                        if "DOWN" in label or "NO" in label:
-                            return "DOWN"
-                except Exception:
-                    pass
     except Exception as e:
-        logger.debug(f"[PaperTrading] Erro ao buscar resultado do mercado {market_id}: {e}")
+        logger.debug("[PaperTrading] Erro ao buscar resultado do mercado %s: %s", market_id, e)
 
     return None
 
