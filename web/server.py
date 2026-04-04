@@ -318,8 +318,33 @@ def run_analysis_cycle() -> dict:
         signal_label = "AGUARDAR"
 
     market_name = ""
+    market_slug = ""
+    market_start_ts = None
+    market_end_ts = None
+    market_url = ""
+    market_liquidity = None
+    market_volume = None
+    market_resolution_source = ""
+
     if poly.get("ok") and poly.get("market"):
-        market_name = poly["market"].get("question", "") or poly["market"].get("slug", "")
+        mkt = poly["market"]
+        market_name = mkt.get("question", "") or mkt.get("slug", "")
+        market_slug = mkt.get("slug", "")
+        market_url = f"https://polymarket.com/event/{market_slug}" if market_slug else ""
+        market_resolution_source = mkt.get("resolutionSource", "")
+        market_liquidity = round(float(mkt.get("liquidityNum") or mkt.get("liquidity") or 0), 2)
+        market_volume = round(float(mkt.get("volume24hr") or mkt.get("volumeNum") or 0), 2)
+        # Timestamps de início e fim
+        try:
+            if mkt.get("eventStartTime"):
+                from datetime import datetime, timezone
+                st = datetime.fromisoformat(mkt["eventStartTime"].replace("Z", "+00:00"))
+                market_start_ts = int(st.timestamp())
+            if mkt.get("endDate"):
+                et = datetime.fromisoformat(mkt["endDate"].replace("Z", "+00:00"))
+                market_end_ts = int(et.timestamp())
+        except Exception:
+            pass
 
     return {
         "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
@@ -353,6 +378,14 @@ def run_analysis_cycle() -> dict:
         "side": side,
         "edge_up": round(edge["edge_up"] * 100, 2) if edge.get("edge_up") else None,
         "edge_down": round(edge["edge_down"] * 100, 2) if edge.get("edge_down") else None,
+        # Dados completos do mercado ativo
+        "market_slug": market_slug,
+        "market_url": market_url,
+        "market_start_ts": market_start_ts,
+        "market_end_ts": market_end_ts,
+        "market_liquidity": market_liquidity,
+        "market_volume": market_volume,
+        "market_resolution_source": market_resolution_source,
     }
 
 
