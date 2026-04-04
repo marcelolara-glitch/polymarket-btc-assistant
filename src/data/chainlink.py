@@ -19,9 +19,17 @@ logger = get_logger(__name__)
 AGGREGATOR = CONFIG["chainlink"]["btc_usd_aggregator"]
 
 # Lista de RPCs Polygon disponíveis (com fallback)
-_rpc_urls = CONFIG["chainlink"]["polygon_rpc_urls"] or [CONFIG["chainlink"]["polygon_rpc_url"]]
-if not _rpc_urls:
-    _rpc_urls = ["https://1rpc.io/matic", "https://polygon.drpc.org"]
+# Os RPCs são definidos no config.py com fallback para os confirmados funcionais
+_rpc_urls = (
+    CONFIG["chainlink"]["polygon_rpc_urls"]
+    or [CONFIG["chainlink"]["polygon_rpc_url"]]
+    or [
+        "https://1rpc.io/matic",
+        "https://polygon-bor-rpc.publicnode.com",
+        "https://polygon.drpc.org",
+        "https://rpc.ankr.com/polygon",
+    ]
+)
 
 # Cache de estado interno
 _preferred_rpc: Optional[str] = None

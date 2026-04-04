@@ -154,33 +154,49 @@ def pick_latest_live_market(markets: list, now_ms: Optional[int] = None) -> Opti
 
 def fetch_clob_price(token_id: str, side: str = "buy") -> Optional[float]:
     """
-    Busca o melhor preço de compra (best ask) para um token via CLOB.
+    Busca o best ask do order book CLOB para um token.
 
-    A Polymarket exibe o BEST ASK na interface (preço para comprar).
-    O endpoint /price retorna o último preço negociado, que pode estar
-    desatualizado. Usamos o midpoint como proxy mais fiel ao que a
-    interface exibe, pois o best ask pode ser 99¢ quando o mercado está
-    quase resolvido.
+    A Polymarket exibe exatamente o BEST ASK nos botões "Buy Up" / "Buy Down".
+    Por exemplo: "Buy Up 46¢" = best ask do token UP = 0.46.
 
-    Estratégia:
-    - Tenta /midpoint primeiro (mais próximo do preço exibido na UI)
-    - Fallback para /price se midpoint falhar
+    Estratégia (em ordem de prioridade):
+    1. Best ask do /book (mais fiel à UI da Polymarket)
+    2. /midpoint como fallback se o order book estiver vazio
+    3. /price como último recurso
     """
     t0 = time.time()
-    # Tenta midpoint primeiro
+
+    # Prioridade 1: best ask do order book
+    try:
+        url_book = f"{CLOB_BASE_URL}/book"
+        resp_book = requests.get(url_book, params={"token_id": token_id}, timeout=8)
+        resp_book.raise_for_status()
+        book = resp_book.json()
+        asks = book.get("asks") or []
+        if asks:
+            # best ask = menor preço nos asks
+            best_ask = min((_to_number(a.get("price")) for a in asks if _to_number(a.get("price")) is not None), default=None)
+            if best_ask is not None and 0.01 <= best_ask <= 0.99:
+                logger.debug("[Polymarket CLOB] best_ask token=%s...%s: %.4f (%.2fs)",
+                             token_id[:8], token_id[-4:], best_ask, time.time() - t0)
+                return best_ask
+    except Exception as e:
+        logger.debug("[Polymarket CLOB] book falhou token=%s...%s: %s", token_id[:8], token_id[-4:], e)
+
+    # Prioridade 2: midpoint
     try:
         url_mid = f"{CLOB_BASE_URL}/midpoint"
         resp_mid = requests.get(url_mid, params={"token_id": token_id}, timeout=8)
         resp_mid.raise_for_status()
         mid = _to_number(resp_mid.json().get("mid"))
         if mid is not None and 0.01 <= mid <= 0.99:
-            logger.debug("[Polymarket CLOB] midpoint token=%s...%s: %.4f (%.2fs)",
+            logger.debug("[Polymarket CLOB] midpoint (fallback) token=%s...%s: %.4f (%.2fs)",
                          token_id[:8], token_id[-4:], mid, time.time() - t0)
             return mid
     except Exception as e:
         logger.debug("[Polymarket CLOB] midpoint falhou token=%s...%s: %s", token_id[:8], token_id[-4:], e)
 
-    # Fallback: endpoint /price
+    # Prioridade 3: /price como último recurso
     try:
         url_price = f"{CLOB_BASE_URL}/price"
         resp = requests.get(url_price, params={"token_id": token_id, "side": side}, timeout=8)

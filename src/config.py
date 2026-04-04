@@ -41,9 +41,16 @@ CONFIG = {
 
     # Configurações da Chainlink / Polygon (fallback on-chain)
     "chainlink": {
-        "polygon_rpc_urls": [
-            u.strip() for u in os.environ.get("POLYGON_RPC_URLS", "").split(",") if u.strip()
-        ],
+        "polygon_rpc_urls": (
+            [u.strip() for u in os.environ.get("POLYGON_RPC_URLS", "").split(",") if u.strip()]
+            or [
+                # RPCs testados e confirmados funcionais (ordem de prioridade)
+                "https://1rpc.io/matic",
+                "https://polygon-bor-rpc.publicnode.com",
+                "https://polygon.drpc.org",
+                "https://rpc.ankr.com/polygon",
+            ]
+        ),
         "polygon_rpc_url": os.environ.get("POLYGON_RPC_URL", "https://1rpc.io/matic"),
         "polygon_wss_urls": [
             u.strip() for u in os.environ.get("POLYGON_WSS_URLS", "").split(",") if u.strip()

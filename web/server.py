@@ -135,12 +135,18 @@ def fetch_polymarket_snapshot() -> dict:
     down_book_summary = {}
 
     try:
-        clob_up = fetch_clob_price(up_token_id, "buy")
-        clob_down = fetch_clob_price(down_token_id, "buy")
+        # Busca os order books uma única vez (reutilizado para best_ask e sumário)
+        up_book = fetch_order_book(up_token_id)
+        down_book = fetch_order_book(down_token_id)
+        up_book_summary = summarize_order_book(up_book)
+        down_book_summary = summarize_order_book(down_book)
 
-        # Valida os preços CLOB: valores >=0.99 ou <=0.01 indicam mercado
-        # quase resolvido — nesse caso usa gamma_yes/gamma_no como fallback.
-        # Isso evita exibir "99¢" quando o mercado já está se resolvendo.
+        # Best ask = menor preço nos asks = o que a Polymarket exibe no botão "Buy"
+        clob_up = up_book_summary.get("best_ask")
+        clob_down = down_book_summary.get("best_ask")
+
+        # Valida: valores extremos (>0.98 ou <0.02) indicam mercado quase resolvido.
+        # Nesse caso usa gamma_yes/gamma_no como fallback para evitar exibir "99¢".
         def _valid_price(clob_price, gamma_price):
             if clob_price is not None and 0.02 <= clob_price <= 0.98:
                 return clob_price
@@ -151,12 +157,10 @@ def fetch_polymarket_snapshot() -> dict:
         up_buy = _valid_price(clob_up, gamma_yes)
         down_buy = _valid_price(clob_down, gamma_no)
 
-        up_book = fetch_order_book(up_token_id)
-        down_book = fetch_order_book(down_token_id)
-        up_book_summary = summarize_order_book(up_book)
-        down_book_summary = summarize_order_book(down_book)
-        logger.debug("[Polymarket] Snapshot OK: UP=%.4f DOWN=%.4f (gamma: UP=%.4f DOWN=%.4f) | %.2fs",
-                     up_buy or 0, down_buy or 0, gamma_yes or 0, gamma_no or 0, time.time() - t0)
+        logger.debug(
+            "[Polymarket] Snapshot OK: best_ask UP=%.4f DOWN=%.4f | gamma UP=%.4f DOWN=%.4f | %.2fs",
+            clob_up or 0, clob_down or 0, gamma_yes or 0, gamma_no or 0, time.time() - t0
+        )
     except Exception as e:
         logger.warning("[Polymarket] Erro ao buscar CLOB prices/orderbook: %s", e)
 
