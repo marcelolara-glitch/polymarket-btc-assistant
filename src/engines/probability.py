@@ -1,38 +1,23 @@
 """
 Motor de scoring direcional (LONG/SHORT) e ajuste temporal.
 Calcula a probabilidade de subida/descida do BTC com base nos indicadores técnicos.
-Portado do original JavaScript para Python.
 """
 
 from typing import Optional
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 def _clamp(value: float, min_val: float, max_val: float) -> float:
-    """Limita um valor entre min_val e max_val."""
     return max(min_val, min(max_val, value))
 
 
 def score_direction(inputs: dict) -> dict:
     """
     Calcula o score direcional (LONG/SHORT) com base nos indicadores técnicos.
-
     Cada indicador contribui com pontos para 'up' (LONG) ou 'down' (SHORT).
     O resultado é normalizado como uma probabilidade entre 0 e 1.
-
-    Args:
-        inputs: Dicionário com os seguintes campos:
-            - price (float): Preço atual do BTC
-            - vwap (float): VWAP atual
-            - vwap_slope (float): Inclinação do VWAP
-            - rsi (float): Valor atual do RSI
-            - rsi_slope (float): Inclinação do RSI
-            - macd (dict): Resultado do MACD com 'hist', 'hist_delta', 'macd'
-            - heiken_color (str): Cor do último candle Heiken Ashi ('green' ou 'red')
-            - heiken_count (int): Número de candles consecutivos da mesma cor
-            - failed_vwap_reclaim (bool): True se houve falha de recuperação do VWAP
-
-    Returns:
-        Dicionário com 'up_score', 'down_score' e 'raw_up' (probabilidade bruta de subida).
     """
     price = inputs.get("price")
     vwap = inputs.get("vwap")
@@ -46,29 +31,43 @@ def score_direction(inputs: dict) -> dict:
 
     up = 1.0
     down = 1.0
+    contributions = []
 
-    # Preço vs VWAP: acima do VWAP é bullish, abaixo é bearish
+    # ── Preço vs VWAP ────────────────────────────────────────────────────────
     if price is not None and vwap is not None:
+        diff_pct = ((price - vwap) / vwap) * 100 if vwap != 0 else 0
         if price > vwap:
             up += 2
-        if price < vwap:
+            contributions.append(f"VWAP: preço ACIMA do VWAP ({diff_pct:+.2f}%) → +2 UP")
+        elif price < vwap:
             down += 2
+            contributions.append(f"VWAP: preço ABAIXO do VWAP ({diff_pct:+.2f}%) → +2 DOWN")
+        else:
+            contributions.append("VWAP: preço NO VWAP → neutro")
 
-    # Inclinação do VWAP: subindo é bullish, descendo é bearish
+    # ── Inclinação do VWAP ───────────────────────────────────────────────────
     if vwap_slope is not None:
         if vwap_slope > 0:
             up += 2
-        if vwap_slope < 0:
+            contributions.append(f"VWAP Slope: subindo ({vwap_slope:+.4f}) → +2 UP")
+        elif vwap_slope < 0:
             down += 2
+            contributions.append(f"VWAP Slope: caindo ({vwap_slope:+.4f}) → +2 DOWN")
+        else:
+            contributions.append("VWAP Slope: plano → neutro")
 
-    # RSI com inclinação: RSI alto e subindo é bullish, RSI baixo e caindo é bearish
+    # ── RSI com inclinação ───────────────────────────────────────────────────
     if rsi is not None and rsi_slope is not None:
         if rsi > 55 and rsi_slope > 0:
             up += 2
-        if rsi < 45 and rsi_slope < 0:
+            contributions.append(f"RSI: {rsi:.1f} (>55) e subindo ({rsi_slope:+.2f}) → +2 UP")
+        elif rsi < 45 and rsi_slope < 0:
             down += 2
+            contributions.append(f"RSI: {rsi:.1f} (<45) e caindo ({rsi_slope:+.2f}) → +2 DOWN")
+        else:
+            contributions.append(f"RSI: {rsi:.1f} slope={rsi_slope:+.2f} → neutro (zona 45-55 ou divergente)")
 
-    # MACD: histograma expandindo positivo é bullish, negativo é bearish
+    # ── MACD ─────────────────────────────────────────────────────────────────
     if macd is not None:
         hist = macd.get("hist")
         hist_delta = macd.get("hist_delta")
@@ -79,27 +78,50 @@ def score_direction(inputs: dict) -> dict:
             expanding_red = hist < 0 and hist_delta < 0
             if expanding_green:
                 up += 2
-            if expanding_red:
+                contributions.append(f"MACD Hist: expandindo positivo (hist={hist:.4f} Δ={hist_delta:+.4f}) → +2 UP")
+            elif expanding_red:
                 down += 2
+                contributions.append(f"MACD Hist: expandindo negativo (hist={hist:.4f} Δ={hist_delta:+.4f}) → +2 DOWN")
+            else:
+                contributions.append(f"MACD Hist: contraindo ou misto (hist={hist:.4f} Δ={hist_delta:+.4f}) → neutro")
 
         if macd_val is not None:
             if macd_val > 0:
                 up += 1
-            if macd_val < 0:
+                contributions.append(f"MACD Line: positivo ({macd_val:.4f}) → +1 UP")
+            elif macd_val < 0:
                 down += 1
+                contributions.append(f"MACD Line: negativo ({macd_val:.4f}) → +1 DOWN")
 
-    # Heiken Ashi: sequência de candles verdes é bullish, vermelhos é bearish
+    # ── Heiken Ashi ──────────────────────────────────────────────────────────
     if heiken_color:
         if heiken_color == "green" and heiken_count >= 2:
             up += 1
-        if heiken_color == "red" and heiken_count >= 2:
+            contributions.append(f"Heiken Ashi: {heiken_count} candles verdes consecutivos → +1 UP")
+        elif heiken_color == "red" and heiken_count >= 2:
             down += 1
+            contributions.append(f"Heiken Ashi: {heiken_count} candles vermelhos consecutivos → +1 DOWN")
+        else:
+            contributions.append(f"Heiken Ashi: {heiken_color} x{heiken_count} (< 2 consecutivos) → neutro")
 
-    # Falha de recuperação do VWAP: forte sinal bearish
+    # ── Falha de Recuperação do VWAP ─────────────────────────────────────────
     if failed_vwap_reclaim:
         down += 3
+        contributions.append("VWAP Reclaim: FALHOU ao recuperar o VWAP → +3 DOWN (sinal forte bearish)")
 
     raw_up = up / (up + down)
+
+    # ── Log de Decisão ───────────────────────────────────────────────────────
+    logger.debug(
+        "[Scoring] ─── SCORE DIRECIONAL ───\n"
+        "  Inputs: price=%.2f vwap=%.2f rsi=%.1f heiken=%s x%d failed_reclaim=%s\n"
+        "  Contribuições:\n    %s\n"
+        "  Resultado: UP=%.1f DOWN=%.1f → raw_up=%.3f (%.1f%% UP / %.1f%% DOWN)",
+        price or 0, vwap or 0, rsi or 0, heiken_color or "?", heiken_count, failed_vwap_reclaim,
+        "\n    ".join(contributions),
+        up, down, raw_up, raw_up * 100, (1 - raw_up) * 100
+    )
+
     return {"up_score": up, "down_score": down, "raw_up": raw_up}
 
 
@@ -107,14 +129,6 @@ def apply_time_awareness(raw_up: float, remaining_minutes: Optional[float], wind
     """
     Ajusta a probabilidade de subida com base no tempo restante do mercado.
     Quanto menos tempo resta, mais o modelo converge para 50/50 (incerteza máxima).
-
-    Args:
-        raw_up: Probabilidade bruta de subida (entre 0 e 1).
-        remaining_minutes: Minutos restantes até o fechamento do mercado.
-        window_minutes: Duração total da janela do mercado em minutos.
-
-    Returns:
-        Dicionário com 'time_decay', 'adjusted_up' e 'adjusted_down'.
     """
     if remaining_minutes is None or window_minutes == 0:
         time_decay = 1.0
@@ -123,6 +137,18 @@ def apply_time_awareness(raw_up: float, remaining_minutes: Optional[float], wind
 
     adjusted_up = _clamp(0.5 + (raw_up - 0.5) * time_decay, 0.0, 1.0)
     adjusted_down = 1.0 - adjusted_up
+
+    logger.debug(
+        "[Scoring] Time Awareness: raw_up=%.3f | remaining=%.1fmin window=%dmin "
+        "| decay=%.3f → adjusted_up=%.3f (%.1f%% UP / %.1f%% DOWN)",
+        raw_up,
+        remaining_minutes if remaining_minutes is not None else -1,
+        window_minutes,
+        time_decay,
+        adjusted_up,
+        adjusted_up * 100,
+        adjusted_down * 100,
+    )
 
     return {
         "time_decay": time_decay,

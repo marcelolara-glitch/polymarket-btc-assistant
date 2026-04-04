@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.config import CONFIG
+from src.utils.logger import get_logger
 from src.data.binance import fetch_klines, fetch_last_price
 from src.data.binance_ws import start_binance_trade_stream
 from src.data.chainlink import fetch_chainlink_btc_usd
@@ -55,6 +56,7 @@ from paper_trading.engine import (
 )
 
 app = FastAPI(title="Polymarket BTC 15m Assistant")
+logger = get_logger(__name__)
 
 # ─── Estado global compartilhado ────────────────────────────────────────────
 _state: dict = {}
@@ -66,6 +68,7 @@ _running = False
 def fetch_polymarket_snapshot() -> dict:
     """Busca o snapshot completo do mercado Polymarket ativo."""
     poly_cfg = CONFIG["polymarket"]
+    t0 = time.time()
     try:
         if poly_cfg["market_slug"]:
             market = fetch_market_by_slug(poly_cfg["market_slug"])
@@ -74,9 +77,11 @@ def fetch_polymarket_snapshot() -> dict:
             markets = flatten_event_markets(events)
             market = pick_latest_live_market(markets)
     except Exception as e:
+        logger.error("[Polymarket] Erro ao buscar snapshot: %s", e)
         return {"ok": False, "reason": f"api_error: {e}"}
 
     if not market:
+        logger.warning("[Polymarket] Nenhum mercado ativo encontrado")
         return {"ok": False, "reason": "market_not_found"}
 
     outcomes = market.get("outcomes", [])
@@ -120,6 +125,7 @@ def fetch_polymarket_snapshot() -> dict:
             gamma_no = price
 
     if not up_token_id or not down_token_id:
+        logger.warning("[Polymarket] Token IDs ausentes para UP/DOWN")
         return {"ok": False, "reason": "missing_token_ids"}
 
     up_buy = gamma_yes
@@ -134,8 +140,10 @@ def fetch_polymarket_snapshot() -> dict:
         down_book = fetch_order_book(down_token_id)
         up_book_summary = summarize_order_book(up_book)
         down_book_summary = summarize_order_book(down_book)
-    except Exception:
-        pass
+        logger.debug("[Polymarket] Snapshot OK: UP=%.4f DOWN=%.4f | %.2fs",
+                     up_buy or 0, down_buy or 0, time.time() - t0)
+    except Exception as e:
+        logger.warning("[Polymarket] Erro ao buscar CLOB prices/orderbook: %s", e)
 
     return {
         "ok": True,
@@ -192,6 +200,7 @@ def count_vwap_crosses(closes: list, vwap_series: list, lookback: int) -> Option
 def run_analysis_cycle() -> dict:
     """Executa um ciclo completo de análise e retorna o estado como dicionário JSON-serializável."""
     global _binance_stream, _polymarket_ws_stream
+    _cycle_start = time.time()
 
     timing = get_candle_window_timing(CONFIG["candle_window_minutes"])
 
@@ -236,7 +245,10 @@ def run_analysis_cycle() -> dict:
             except Exception as e:
                 errors[name] = str(e)
 
+    if errors:
+        logger.warning("[Ciclo] Erros nas chamadas paralelas: %s", errors)
     if "klines_1m" in errors or "last_price" in errors:
+        logger.error("[Ciclo] Falha crítica — klines ou last_price indisponíveis: %s", errors)
         return {"error": f"Erro ao buscar klines: {errors.get('klines_1m') or errors.get('last_price')}", "timestamp": datetime.now(timezone.utc).isoformat()}
 
     klines_1m = results.get("klines_1m", [])
@@ -408,6 +420,18 @@ def run_analysis_cycle() -> dict:
     # Price to Beat: preço BTC no início do período (referência Chainlink da Polymarket)
     price_to_beat = fetch_price_to_beat(market_start_ts)
 
+    _cycle_elapsed = time.time() - _cycle_start
+    logger.info(
+        "[Ciclo] ✓ BTC=$%.2f | %s → %s | Edge UP=%+.1f%% DOWN=%+.1f%% | Fase=%s | %.2fs",
+        spot_price or 0,
+        signal,
+        action_label,
+        (edge.get("edge_up") or 0) * 100,
+        (edge.get("edge_down") or 0) * 100,
+        phase,
+        _cycle_elapsed,
+    )
+
     return {
         "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
         "session": get_btc_session(),
@@ -473,6 +497,7 @@ async def analysis_loop():
     global _state, _running
     _running = True
     _snapshot_counter = 0
+    logger.info("[Loop] Iniciando loop de análise (intervalo=%ds)", CONFIG.get("poll_interval_s", 12))
     while _running:
         try:
             _state = await asyncio.get_event_loop().run_in_executor(None, run_analysis_cycle)
@@ -494,6 +519,7 @@ async def analysis_loop():
                     await asyncio.get_event_loop().run_in_executor(None, save_snapshot, pt_state)
                     _snapshot_counter = 0
         except Exception as e:
+            logger.error("[Loop] Exceção no ciclo de análise: %s", e, exc_info=True)
             _state = {"error": str(e), "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC")}
         await asyncio.sleep(CONFIG.get("poll_interval_s", 12))
 
@@ -501,12 +527,14 @@ async def analysis_loop():
 @app.on_event("startup")
 async def startup_event():
     global _binance_stream, _polymarket_ws_stream
+    logger.info("[Startup] Polymarket BTC 15m Assistant iniciando...")
     # Inicializa o banco de Paper Trading
     pt_init_db()
     _binance_stream = start_binance_trade_stream()
     _polymarket_ws_stream = start_polymarket_chainlink_stream()
     await asyncio.sleep(2)
     asyncio.create_task(analysis_loop())
+    logger.info("[Startup] Sistema pronto — loop de análise iniciado")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -533,6 +561,17 @@ async def get_paper_summary():
 async def get_paper_orders():
     """Retorna as ordens recentes do Paper Trading."""
     return {"open": get_open_orders(), "recent": get_recent_orders(20)}
+
+
+@app.get("/api/logs")
+async def get_logs(level: str = "INFO", limit: int = 100):
+    """Retorna os logs recentes em memória para o dashboard Console."""
+    from src.utils.logger import get_memory_buffer
+    entries = get_memory_buffer()
+    level_order = {"DEBUG": 0, "INFO": 1, "WARNING": 2, "ERROR": 3, "CRITICAL": 4}
+    min_level = level_order.get(level.upper(), 1)
+    filtered = [e for e in entries if level_order.get(e.get("level", "INFO"), 0) >= min_level]
+    return {"logs": filtered[-limit:]}
 
 
 @app.get("/api/stream")
