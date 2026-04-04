@@ -146,6 +146,35 @@ def fetch_polymarket_snapshot() -> dict:
     }
 
 
+def fetch_price_to_beat(event_start_ts: Optional[int]) -> Optional[float]:
+    """Busca o preço BTC no início do período (Price to Beat da Polymarket) via OKX.
+    
+    A Polymarket usa o preço Chainlink BTC/USD no momento do eventStartTime como referência.
+    Buscamos o preço de abertura do candle de 1 minuto que contém esse timestamp via OKX,
+    que é a melhor aproximação disponível publicamente.
+    """
+    if not event_start_ts:
+        return None
+    try:
+        import requests
+        # Buscar o candle de 1 minuto que inicia exatamente no eventStartTime
+        ts_ms = event_start_ts * 1000
+        url = f'https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=1m&after={ts_ms + 60000}&limit=2'
+        r = requests.get(url, timeout=5)
+        if r.ok:
+            candles = r.json().get('data', [])
+            for c in candles:
+                candle_ts = int(c[0]) // 1000
+                if candle_ts == event_start_ts:
+                    return float(c[1])  # preço de abertura do candle
+            # Se não encontrou exato, usa o mais próximo
+            if candles:
+                return float(candles[-1][1])
+    except Exception:
+        pass
+    return None
+
+
 def count_vwap_crosses(closes: list, vwap_series: list, lookback: int) -> Optional[int]:
     if len(closes) < lookback or len(vwap_series) < lookback:
         return None
@@ -346,6 +375,9 @@ def run_analysis_cycle() -> dict:
         except Exception:
             pass
 
+    # Price to Beat: preço BTC no início do período (referência Chainlink da Polymarket)
+    price_to_beat = fetch_price_to_beat(market_start_ts)
+
     return {
         "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
         "session": get_btc_session(),
@@ -386,6 +418,8 @@ def run_analysis_cycle() -> dict:
         "market_liquidity": market_liquidity,
         "market_volume": market_volume,
         "market_resolution_source": market_resolution_source,
+        # Price to Beat: preço BTC de referência no início do período
+        "price_to_beat": round(price_to_beat, 2) if price_to_beat else None,
     }
 
 
