@@ -411,20 +411,26 @@
           <div style="font-size:0.68rem;color:var(--muted);margin-top:2px;">Preço Chainlink no início do período</div>
         </div>` : ''}
         <div class="price-row">
-          <span class="price-label">Preço Atual (Spot)</span>
+          <span class="price-label" title="Fonte: ${d.spot_source === 'binance_ws' ? 'Binance WebSocket (tempo real)' : 'OKX REST (polling)'}">Preço Atual (Spot) <span style="font-size:0.65rem;color:var(--muted);">[${d.spot_source === 'binance_ws' ? 'Binance WS' : 'OKX REST'}]</span></span>
           <span class="price-value ${d.spot_price && d.price_to_beat ? (d.spot_price >= d.price_to_beat ? 'up' : 'down') : 'blue'}">$${fmt(d.spot_price)}</span>
         </div>
         <div class="price-row">
-          <span class="price-label">Chainlink / Polymarket</span>
-          <span class="price-value" style="color:var(--text)">$${fmt(d.chainlink_price)}</span>
+          <span class="price-label" title="Fonte: ${d.chainlink_source === 'polymarket_ws' ? 'Polymarket WebSocket (Chainlink)' : d.chainlink_source === 'chainlink_http' ? 'Chainlink on-chain (Polygon RPC)' : 'Indisponível'}">Chainlink / Polymarket <span style="font-size:0.65rem;color:var(--muted);">[${d.chainlink_source === 'polymarket_ws' ? 'WS' : d.chainlink_source === 'chainlink_http' ? 'RPC' : '-'}]</span></span>
+          <span class="price-value" style="color:var(--text)">${d.chainlink_price ? '$' + d.chainlink_price.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2}) : '-'}</span>
         </div>
-        ${d.price_to_beat && d.spot_price ? `
+        ${d.price_to_beat && d.chainlink_price ? `
         <div class="price-row" style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.05);">
-          <span class="price-label">Variação</span>
+          <span class="price-label">Variação (Chainlink)</span>
+          <span style="font-size:0.85rem;font-weight:700;color:${d.chainlink_price >= d.price_to_beat ? 'var(--green)' : 'var(--red)'}">
+            ${d.chainlink_price >= d.price_to_beat ? '↑' : '↓'} $${Math.abs(d.chainlink_price - d.price_to_beat).toFixed(2)} (${((d.chainlink_price - d.price_to_beat) / d.price_to_beat * 100).toFixed(3)}%)
+          </span>
+        </div>` : (d.price_to_beat && d.spot_price ? `
+        <div class="price-row" style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.05);">
+          <span class="price-label">Variação (Spot)</span>
           <span style="font-size:0.85rem;font-weight:700;color:${d.spot_price >= d.price_to_beat ? 'var(--green)' : 'var(--red)'}">
             ${d.spot_price >= d.price_to_beat ? '↑' : '↓'} $${Math.abs(d.spot_price - d.price_to_beat).toFixed(2)} (${((d.spot_price - d.price_to_beat) / d.price_to_beat * 100).toFixed(3)}%)
           </span>
-        </div>` : ''}
+        </div>` : '')}
         <div style="margin-top:14px;text-align:center;">
           <div style="font-size:0.7rem;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:0.08em;">Tempo Restante</div>
           <span class="time-badge">${d.time_left || '--:--'}</span>
@@ -433,7 +439,7 @@
 
       <!-- Polymarket Odds -->
       <div class="card">
-        <div class="card-title">🎲 Polymarket — Odds do Mercado</div>
+        <div class="card-title">🎲 Polymarket — Odds do Mercado <span style="font-size:0.6rem;color:var(--muted);font-weight:400;">(CLOB midpoint)</span></div>
         <div class="odds-row">
           <div class="odds-box up">
             <div class="odds-label up">↑ UP</div>
@@ -446,6 +452,11 @@
             ${d.edge_down ? `<div style="font-size:0.7rem;color:var(--muted);margin-top:4px;">Edge: ${d.edge_down > 0 ? '+' : ''}${d.edge_down}%</div>` : ''}
           </div>
         </div>
+        ${(d.poly_up !== null && d.poly_down !== null) ? `
+        <div style="margin-top:8px;text-align:center;font-size:0.7rem;color:var(--muted);">
+          Soma: ${(d.poly_up + d.poly_down).toFixed(1)}¢
+          ${Math.abs(100 - (d.poly_up + d.poly_down)) > 5 ? '<span style="color:var(--yellow);"> ⚠ desvio da paridade</span>' : ''}
+        </div>` : ''}
       </div>
 
       <!-- Sinal Principal -->

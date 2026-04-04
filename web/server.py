@@ -135,14 +135,28 @@ def fetch_polymarket_snapshot() -> dict:
     down_book_summary = {}
 
     try:
-        up_buy = fetch_clob_price(up_token_id, "buy") or gamma_yes
-        down_buy = fetch_clob_price(down_token_id, "buy") or gamma_no
+        clob_up = fetch_clob_price(up_token_id, "buy")
+        clob_down = fetch_clob_price(down_token_id, "buy")
+
+        # Valida os preços CLOB: valores >=0.99 ou <=0.01 indicam mercado
+        # quase resolvido — nesse caso usa gamma_yes/gamma_no como fallback.
+        # Isso evita exibir "99¢" quando o mercado já está se resolvendo.
+        def _valid_price(clob_price, gamma_price):
+            if clob_price is not None and 0.02 <= clob_price <= 0.98:
+                return clob_price
+            if gamma_price is not None and 0.02 <= gamma_price <= 0.98:
+                return gamma_price
+            return clob_price or gamma_price
+
+        up_buy = _valid_price(clob_up, gamma_yes)
+        down_buy = _valid_price(clob_down, gamma_no)
+
         up_book = fetch_order_book(up_token_id)
         down_book = fetch_order_book(down_token_id)
         up_book_summary = summarize_order_book(up_book)
         down_book_summary = summarize_order_book(down_book)
-        logger.debug("[Polymarket] Snapshot OK: UP=%.4f DOWN=%.4f | %.2fs",
-                     up_buy or 0, down_buy or 0, time.time() - t0)
+        logger.debug("[Polymarket] Snapshot OK: UP=%.4f DOWN=%.4f (gamma: UP=%.4f DOWN=%.4f) | %.2fs",
+                     up_buy or 0, down_buy or 0, gamma_yes or 0, gamma_no or 0, time.time() - t0)
     except Exception as e:
         logger.warning("[Polymarket] Erro ao buscar CLOB prices/orderbook: %s", e)
 
@@ -151,36 +165,78 @@ def fetch_polymarket_snapshot() -> dict:
         "market": market,
         "tokens": {"up_token_id": up_token_id, "down_token_id": down_token_id},
         "prices": {"up": up_buy, "down": down_buy},
+        "prices_gamma": {"up": gamma_yes, "down": gamma_no},
         "orderbook": {"up": up_book_summary, "down": down_book_summary},
     }
 
 
-def fetch_price_to_beat(event_start_ts: Optional[int]) -> Optional[float]:
-    """Busca o preço BTC no início do período (Price to Beat da Polymarket) via OKX.
-    
-    A Polymarket usa o preço Chainlink BTC/USD no momento do eventStartTime como referência.
-    Buscamos o preço de abertura do candle de 1 minuto que contém esse timestamp via OKX,
-    que é a melhor aproximação disponível publicamente.
+def fetch_price_to_beat(market: Optional[dict] = None, event_start_ts: Optional[int] = None) -> Optional[float]:
     """
+    Busca o Price to Beat do mercado BTC 15m da Polymarket.
+
+    A Polymarket usa o preço Chainlink BTC/USD no momento exato do eventStartTime
+    como referência para resolver o mercado. A ordem de prioridade é:
+
+    1. Campo `startPrice` do mercado Gamma (quando disponível — mais preciso)
+    2. Candle OKX 1m exato no timestamp do eventStartTime (aproximação)
+    3. Candle OKX mais próximo como último recurso
+
+    Args:
+        market: Dict do mercado retornado pela Gamma API (opcional).
+        event_start_ts: Timestamp Unix do início do período (opcional, usado se market=None).
+    """
+    # Prioridade 1: campo startPrice do mercado Gamma
+    if market:
+        for field in ("startPrice", "start_price", "referencePrice", "reference_price"):
+            val = market.get(field)
+            if val is not None:
+                price = None
+                try:
+                    price = float(val)
+                except (TypeError, ValueError):
+                    pass
+                if price and price > 1000:  # sanity check: BTC > $1000
+                    logger.debug("[PriceToBeat] Usando campo '%s' do Gamma: $%.2f", field, price)
+                    return price
+
+        # Tenta extrair do campo description ou resolutionSource se contiver o preço
+        if not event_start_ts and market.get("eventStartTime"):
+            try:
+                from datetime import datetime, timezone
+                st = datetime.fromisoformat(market["eventStartTime"].replace("Z", "+00:00"))
+                event_start_ts = int(st.timestamp())
+            except Exception:
+                pass
+
     if not event_start_ts:
         return None
+
+    # Prioridade 2 e 3: candle OKX 1m no timestamp do eventStartTime
     try:
-        import requests
-        # Buscar o candle de 1 minuto que inicia exatamente no eventStartTime
         ts_ms = event_start_ts * 1000
-        url = f'https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=1m&after={ts_ms + 60000}&limit=2'
+        # OKX retorna candles em ordem decrescente; buscamos os 3 candles ao redor do timestamp
+        url = f'https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=1m&after={ts_ms + 90000}&limit=3'
         r = requests.get(url, timeout=5)
         if r.ok:
             candles = r.json().get('data', [])
+            # Busca o candle exato
             for c in candles:
                 candle_ts = int(c[0]) // 1000
                 if candle_ts == event_start_ts:
-                    return float(c[1])  # preço de abertura do candle
-            # Se não encontrou exato, usa o mais próximo
-            if candles:
-                return float(candles[-1][1])
-    except Exception:
-        pass
+                    price = float(c[1])  # preço de abertura do candle
+                    logger.debug("[PriceToBeat] Candle OKX exato em %d: $%.2f", event_start_ts, price)
+                    return price
+            # Fallback: candle mais próximo (dentro de 60s)
+            for c in candles:
+                candle_ts = int(c[0]) // 1000
+                if abs(candle_ts - event_start_ts) <= 60:
+                    price = float(c[1])
+                    logger.debug("[PriceToBeat] Candle OKX aproximado (delta=%ds): $%.2f",
+                                 abs(candle_ts - event_start_ts), price)
+                    return price
+    except Exception as e:
+        logger.debug("[PriceToBeat] Erro ao buscar candle OKX: %s", e)
+
     return None
 
 
@@ -206,10 +262,24 @@ def run_analysis_cycle() -> dict:
     timing = get_candle_window_timing(CONFIG["candle_window_minutes"])
 
     ws_tick = _binance_stream.get_last() if _binance_stream else None
-    ws_price = ws_tick["price"] if ws_tick else None
+    # Valida frescor do WebSocket Binance: descarta se mais antigo que 30 segundos
+    ws_price = None
+    if ws_tick:
+        ws_age_s = (datetime.now(timezone.utc) - ws_tick["updated_at"]).total_seconds() if ws_tick.get("updated_at") else 999
+        if ws_age_s <= 30:
+            ws_price = ws_tick["price"]
+        else:
+            logger.debug("[BinanceWS] Preço descartado por ser antigo demais (%.0fs)", ws_age_s)
 
     poly_ws_tick = _polymarket_ws_stream.get_last() if _polymarket_ws_stream else None
-    poly_ws_price = poly_ws_tick["price"] if poly_ws_tick else None
+    # Valida frescor do WebSocket Polymarket Chainlink: descarta se mais antigo que 60 segundos
+    poly_ws_price = None
+    if poly_ws_tick:
+        poly_ws_age_s = (datetime.now(timezone.utc) - poly_ws_tick["updated_at"]).total_seconds() if poly_ws_tick.get("updated_at") else 999
+        if poly_ws_age_s <= 60:
+            poly_ws_price = poly_ws_tick["price"]
+        else:
+            logger.debug("[PolymarketWS] Preço Chainlink descartado por ser antigo demais (%.0fs)", poly_ws_age_s)
 
     # ─── Paralelizar todas as chamadas HTTP pesadas com ThreadPoolExecutor ───
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -339,7 +409,9 @@ def run_analysis_cycle() -> dict:
     )
 
     spot_price = ws_price or last_price
+    spot_source = "binance_ws" if ws_price else "okx_rest"
     current_price = chainlink["price"] if chainlink else None
+    chainlink_source = chainlink.get("source", "unknown") if chainlink else None
 
     # Determina o sinal principal
     p_long = time_aware.get("adjusted_up")
@@ -419,7 +491,9 @@ def run_analysis_cycle() -> dict:
             pass
 
     # Price to Beat: preço BTC no início do período (referência Chainlink da Polymarket)
-    price_to_beat = fetch_price_to_beat(market_start_ts)
+    # Passa o objeto market completo para tentar usar startPrice do Gamma primeiro
+    _mkt_obj = poly.get("market") if poly.get("ok") else None
+    price_to_beat = fetch_price_to_beat(market=_mkt_obj, event_start_ts=market_start_ts)
 
     _cycle_elapsed = time.time() - _cycle_start
     logger.info(
@@ -438,7 +512,9 @@ def run_analysis_cycle() -> dict:
         "session": get_btc_session(),
         "market_name": market_name,
         "spot_price": round(spot_price, 2) if spot_price else None,
+        "spot_source": spot_source,
         "chainlink_price": round(current_price, 2) if current_price else None,
+        "chainlink_source": chainlink_source,
         "time_left": time_left_str,
         "time_left_min": round(time_left_min, 2) if time_left_min else None,
         "poly_up": round(market_up * 100, 1) if market_up else None,
