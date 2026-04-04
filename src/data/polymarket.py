@@ -36,17 +36,66 @@ def fetch_market_by_slug(slug: str) -> Optional[dict]:
     return result
 
 
-def fetch_live_events_by_series_id(series_id: str, limit: int = 25) -> list:
+def fetch_live_events_by_series_id(
+    series_id: str,
+    limit: int = 25,
+    closed: bool = False,
+    order: str = "endDate",
+    ascending: bool = True,
+) -> list:
+    """
+    Busca eventos de uma série na Gamma API.
+
+    Args:
+        series_id: ID da série (ex: "10192" para BTC 15m).
+        limit: Número máximo de eventos a retornar.
+        closed: Se True, busca eventos fechados/resolvidos. Se False, busca ativos.
+        order: Campo de ordenação (padrão: "endDate").
+        ascending: Direção da ordenação. False = mais recentes primeiro.
+    """
     url = f"{GAMMA_BASE_URL}/events"
-    params = {"series_id": str(series_id), "active": "true", "closed": "false", "limit": str(limit)}
+    if closed:
+        params = {
+            "series_id": str(series_id),
+            "closed": "true",
+            "limit": str(limit),
+            "order": order,
+            "ascending": "false" if not ascending else "true",
+        }
+    else:
+        params = {
+            "series_id": str(series_id),
+            "active": "true",
+            "closed": "false",
+            "limit": str(limit),
+        }
     t0 = time.time()
     resp = requests.get(url, params=params, timeout=10)
     resp.raise_for_status()
     data = resp.json()
     result = data if isinstance(data, list) else []
-    logger.debug("[Polymarket] fetch_live_events series_id=%s: %.2fs | %d eventos",
-                 series_id, time.time() - t0, len(result))
+    logger.debug("[Polymarket] fetch_live_events series_id=%s closed=%s: %.2fs | %d eventos",
+                 series_id, closed, time.time() - t0, len(result))
     return result
+
+
+def fetch_market_by_id(market_id: str) -> Optional[dict]:
+    """
+    Busca um mercado diretamente pelo seu ID numérico na Gamma API.
+    Retorna o dict do mercado ou None se não encontrado.
+    """
+    url = f"{GAMMA_BASE_URL}/markets/{market_id}"
+    t0 = time.time()
+    try:
+        resp = requests.get(url, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        logger.debug("[Polymarket] fetch_market_by_id(%s): %.2fs | encontrado=%s",
+                     market_id, time.time() - t0, bool(data))
+        return data if isinstance(data, dict) else None
+    except Exception as e:
+        logger.debug("[Polymarket] fetch_market_by_id(%s) erro: %s", market_id, e)
+        return None
 
 
 def flatten_event_markets(events: list) -> list:

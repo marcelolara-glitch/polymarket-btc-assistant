@@ -54,6 +54,7 @@ from paper_trading.engine import (
     get_recent_orders,
     get_open_orders,
 )
+from paper_trading.resolve_open_orders import resolve_retroactively as pt_resolve_retroactively
 
 app = FastAPI(title="Polymarket BTC 15m Assistant")
 logger = get_logger(__name__)
@@ -530,6 +531,13 @@ async def startup_event():
     logger.info("[Startup] Polymarket BTC 15m Assistant iniciando...")
     # Inicializa o banco de Paper Trading
     pt_init_db()
+    # Resolve retroativamente apostas abertas cujos mercados já fecharam
+    # (garante consistência ao reiniciar o servidor após downtime)
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, pt_resolve_retroactively)
+        logger.info("[Startup] Resolução retroativa de apostas concluída.")
+    except Exception as e:
+        logger.warning("[Startup] Erro na resolução retroativa: %s", e)
     _binance_stream = start_binance_trade_stream()
     _polymarket_ws_stream = start_polymarket_chainlink_stream()
     await asyncio.sleep(2)
@@ -561,6 +569,25 @@ async def get_paper_summary():
 async def get_paper_orders():
     """Retorna as ordens recentes do Paper Trading."""
     return {"open": get_open_orders(), "recent": get_recent_orders(20)}
+
+
+@app.post("/api/paper/resolve")
+async def resolve_paper_orders():
+    """
+    Dispara manualmente a resolução retroativa de todas as apostas abertas.
+    Útil após downtime ou para forçar atualização imediata do histórico.
+    """
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, pt_resolve_retroactively)
+        summary = pt_get_summary()
+        return {
+            "ok": True,
+            "message": "Resolução retroativa concluída.",
+            "summary": summary,
+        }
+    except Exception as e:
+        logger.error("[API] Erro na resolução retroativa manual: %s", e)
+        return {"ok": False, "error": str(e)}
 
 
 @app.get("/api/logs")
