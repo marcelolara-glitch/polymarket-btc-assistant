@@ -153,15 +153,45 @@ def pick_latest_live_market(markets: list, now_ms: Optional[int] = None) -> Opti
 
 
 def fetch_clob_price(token_id: str, side: str = "buy") -> Optional[float]:
-    url = f"{CLOB_BASE_URL}/price"
+    """
+    Busca o melhor preço de compra (best ask) para um token via CLOB.
+
+    A Polymarket exibe o BEST ASK na interface (preço para comprar).
+    O endpoint /price retorna o último preço negociado, que pode estar
+    desatualizado. Usamos o midpoint como proxy mais fiel ao que a
+    interface exibe, pois o best ask pode ser 99¢ quando o mercado está
+    quase resolvido.
+
+    Estratégia:
+    - Tenta /midpoint primeiro (mais próximo do preço exibido na UI)
+    - Fallback para /price se midpoint falhar
+    """
     t0 = time.time()
-    resp = requests.get(url, params={"token_id": token_id, "side": side}, timeout=10)
-    resp.raise_for_status()
-    data = resp.json()
-    price = _to_number(data.get("price"))
-    logger.debug("[Polymarket CLOB] price token=%s...%s side=%s: %.4f (%.2fs)",
-                 token_id[:8], token_id[-4:], side, price or 0, time.time() - t0)
-    return price
+    # Tenta midpoint primeiro
+    try:
+        url_mid = f"{CLOB_BASE_URL}/midpoint"
+        resp_mid = requests.get(url_mid, params={"token_id": token_id}, timeout=8)
+        resp_mid.raise_for_status()
+        mid = _to_number(resp_mid.json().get("mid"))
+        if mid is not None and 0.01 <= mid <= 0.99:
+            logger.debug("[Polymarket CLOB] midpoint token=%s...%s: %.4f (%.2fs)",
+                         token_id[:8], token_id[-4:], mid, time.time() - t0)
+            return mid
+    except Exception as e:
+        logger.debug("[Polymarket CLOB] midpoint falhou token=%s...%s: %s", token_id[:8], token_id[-4:], e)
+
+    # Fallback: endpoint /price
+    try:
+        url_price = f"{CLOB_BASE_URL}/price"
+        resp = requests.get(url_price, params={"token_id": token_id, "side": side}, timeout=8)
+        resp.raise_for_status()
+        price = _to_number(resp.json().get("price"))
+        logger.debug("[Polymarket CLOB] price (fallback) token=%s...%s side=%s: %.4f (%.2fs)",
+                     token_id[:8], token_id[-4:], side, price or 0, time.time() - t0)
+        return price
+    except Exception as e:
+        logger.debug("[Polymarket CLOB] price falhou token=%s...%s: %s", token_id[:8], token_id[-4:], e)
+        return None
 
 
 def fetch_order_book(token_id: str) -> dict:
